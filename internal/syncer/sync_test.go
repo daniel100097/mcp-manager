@@ -77,8 +77,8 @@ func TestSyncGeneratesAllFormatsAndPreservesOtherSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if len(result.Changes) != 9 {
-		t.Fatalf("len(Changes) = %d, want 9", len(result.Changes))
+	if len(result.Changes) != 11 {
+		t.Fatalf("len(Changes) = %d, want 11", len(result.Changes))
 	}
 
 	codex := readTOML(t, globalCodex)
@@ -159,7 +159,7 @@ func TestSyncGeneratesAllFormatsAndPreservesOtherSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Sync() error = %v", err)
 	}
-	if len(second.Changes) != 0 || second.Unchanged != 9 {
+	if len(second.Changes) != 0 || second.Unchanged != 12 {
 		t.Fatalf("second Sync() = %#v, want idempotent result", second)
 	}
 }
@@ -206,8 +206,8 @@ func TestSyncWrapsStdioServersByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if len(result.Changes) != 3 {
-		t.Fatalf("len(Changes) = %d, want 3", len(result.Changes))
+	if len(result.Changes) != 4 {
+		t.Fatalf("len(Changes) = %d, want 4", len(result.Changes))
 	}
 	wantArgs := []any{"stdio", "local"}
 
@@ -251,7 +251,7 @@ func TestSyncWrapsStdioServersByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Sync() error = %v", err)
 	}
-	if len(second.Changes) != 0 || second.Unchanged != 3 {
+	if len(second.Changes) != 0 || second.Unchanged != 4 {
 		t.Fatalf("second Sync() = %#v, want idempotent result", second)
 	}
 }
@@ -326,8 +326,8 @@ func TestSyncInlineSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if len(result.Changes) != 3 {
-		t.Fatalf("len(Changes) = %d, want 3", len(result.Changes))
+	if len(result.Changes) != 4 {
+		t.Fatalf("len(Changes) = %d, want 4", len(result.Changes))
 	}
 	paths := []string{
 		filepath.Join(options.HomeDir, ".codex", "config.toml"),
@@ -430,8 +430,8 @@ func TestSyncWritesThroughSymlinkedDestinations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if len(result.Changes) != 6 {
-		t.Fatalf("len(Changes) = %d, want 6: %#v", len(result.Changes), result.Changes)
+	if len(result.Changes) != 8 {
+		t.Fatalf("len(Changes) = %d, want 8: %#v", len(result.Changes), result.Changes)
 	}
 	reported := map[string]bool{}
 	for _, change := range result.Changes {
@@ -461,8 +461,8 @@ func TestSyncWritesThroughSymlinkedDestinations(t *testing.T) {
 	}
 
 	again, err := Sync(cfg, options)
-	if err != nil || len(again.Changes) != 0 || again.Unchanged != 6 {
-		t.Fatalf("second Sync() = %#v, %v; want six unchanged targets", again, err)
+	if err != nil || len(again.Changes) != 0 || again.Unchanged != 8 {
+		t.Fatalf("second Sync() = %#v, %v; want eight unchanged targets", again, err)
 	}
 }
 
@@ -519,8 +519,8 @@ func TestSyncDryRunDoesNotWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sync() error = %v", err)
 	}
-	if len(result.Changes) != 3 {
-		t.Fatalf("len(Changes) = %d, want 3", len(result.Changes))
+	if len(result.Changes) != 4 {
+		t.Fatalf("len(Changes) = %d, want 4", len(result.Changes))
 	}
 	for _, change := range result.Changes {
 		if change.Applied {
@@ -747,15 +747,18 @@ func TestDefaultLocalConfigPath(t *testing.T) {
 	}
 }
 
-func TestSyncAntigravityIsOptInAndWritesNativeLayout(t *testing.T) {
+func TestSyncAntigravityIsOnByDefaultAndWritesNativeLayout(t *testing.T) {
 	base := t.TempDir()
 	options := testOptions(t, base)
 	project := filepath.Join(base, "project")
 	mustMkdir(t, project)
 	cfg := &config.Config{
 		Version: config.CurrentVersion,
-		Options: config.Options{StdioMode: config.StdioModeDirect},
-		Global:  config.Scope{MCPs: []string{"filesystem"}},
+		Options: config.Options{
+			StdioMode: config.StdioModeDirect,
+			Harnesses: map[config.Agent]bool{config.AgentAntigravity: false},
+		},
+		Global: config.Scope{MCPs: []string{"filesystem"}},
 		Projects: map[string]config.Project{
 			"one": {Path: project, MCPs: []string{"remote"}},
 		},
@@ -779,7 +782,7 @@ func TestSyncAntigravityIsOptInAndWritesNativeLayout(t *testing.T) {
 		}
 	}
 
-	cfg.Options.Harnesses = map[config.Agent]bool{config.AgentAntigravity: true}
+	cfg.Options.Harnesses = nil
 	mustWrite(t, globalPath, []byte(`{"keep":true,"mcpServers":{"old":{"command":"old"}}}`), 0o600)
 	if _, err := Sync(cfg, options); err != nil {
 		t.Fatalf("Sync() error = %v", err)

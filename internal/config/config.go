@@ -66,12 +66,12 @@ func (o Options) WrapStdio() bool {
 }
 
 // HarnessEnabled controls sync for an agent in every scope. Existing agents
-// remain enabled by default; Pi and Antigravity are opt-in.
+// remain enabled by default; Pi is opt-in.
 func (o Options) HarnessEnabled(agent Agent) bool {
 	if enabled, exists := o.Harnesses[agent]; exists {
 		return enabled
 	}
-	return agent == AgentCodex || agent == AgentClaude || agent == AgentOpenCode
+	return agent != AgentPi
 }
 
 type Scope struct {

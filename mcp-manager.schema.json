@@ -94,7 +94,7 @@
             },
             "antigravity": {
               "type": "boolean",
-              "default": false
+              "default": true
             }
           }
         }

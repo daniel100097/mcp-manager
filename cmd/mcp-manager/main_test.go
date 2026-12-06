@@ -908,7 +908,7 @@ func assertGeneratedTargetsInSync(t *testing.T, environment moveTestEnvironment,
 	if err != nil {
 		t.Fatalf("verify generated targets: %v", err)
 	}
-	if len(result.Changes) != 0 || result.Unchanged != 9 {
+	if len(result.Changes) != 0 || result.Unchanged != 12 {
 		t.Fatalf(
 			"generated targets were not already synchronized: %d changed, %d unchanged",
 			len(result.Changes), result.Unchanged,

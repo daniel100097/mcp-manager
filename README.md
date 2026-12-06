@@ -323,17 +323,16 @@ configuration in [`mcp-manager.example.json`](./mcp-manager.example.json).
 ### Enable agent harnesses globally
 
 `options.harnesses` controls which agent integrations sync across global,
-project, and worktree scopes. Codex, Claude Code, and OpenCode default to
-`true`; Pi and Antigravity default to `false`. Omitted switches keep those
-defaults. For example, enable Pi and Antigravity and stop syncing OpenCode:
+project, and worktree scopes. Codex, Claude Code, OpenCode, and Antigravity
+default to `true`; Pi defaults to `false`. Omitted switches keep those
+defaults. For example, enable Pi and stop syncing OpenCode:
 
 ```json
 {
   "options": {
     "harnesses": {
       "opencode": false,
-      "pi": true,
-      "antigravity": true
+      "pi": true
     }
   }
 }
@@ -349,7 +348,8 @@ built-in MCP support. Restart Pi or run `/reload` after sync.
 The `antigravity` harness writes the `mcp_config.json` shared by the
 Antigravity CLI (`agy`), IDE, and app. Sync owns its whole `mcpServers` map,
 so import existing Antigravity servers first with
-`mcp-manager import --from antigravity` before enabling it.
+`mcp-manager import --from antigravity` before syncing, or set
+`"antigravity": false` to leave its files untouched.
 
 ## Local overrides
 

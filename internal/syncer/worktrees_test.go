@@ -109,8 +109,8 @@ func TestSyncWorktreesOptInAndInheritance(t *testing.T) {
 	optIn(cfg, "repo")
 	options.DryRun = true
 	preview, err := Sync(cfg, options)
-	if err != nil || len(preview.Changes) != 3 {
-		t.Fatalf("dry run = %#v, %v; want three worktree files", preview, err)
+	if err != nil || len(preview.Changes) != 4 {
+		t.Fatalf("dry run = %#v, %v; want four worktree files", preview, err)
 	}
 	for _, change := range preview.Changes {
 		if change.Applied || change.Scope != "repo" || !strings.HasPrefix(change.Path, linked+string(filepath.Separator)) {
@@ -138,8 +138,8 @@ func TestSyncWorktreesOptInAndInheritance(t *testing.T) {
 		assertFileBytes(t, filepath.Join(linked, name), original)
 	}
 	second, err := Sync(cfg, options)
-	if err != nil || len(second.Changes) != 0 || second.Unchanged != 9 {
-		t.Fatalf("second sync = %#v, %v; want nine unchanged targets", second, err)
+	if err != nil || len(second.Changes) != 0 || second.Unchanged != 12 {
+		t.Fatalf("second sync = %#v, %v; want twelve unchanged targets", second, err)
 	}
 }
 

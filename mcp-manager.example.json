@@ -9,7 +9,7 @@
       "claude": true,
       "opencode": true,
       "pi": false,
-      "antigravity": false
+      "antigravity": true
     }
   },
   "global": {
