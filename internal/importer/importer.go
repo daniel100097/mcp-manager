@@ -208,7 +208,7 @@ type sourceSelection struct {
 
 func selectSource(existing *config.Config, options Options) (sourceSelection, error) {
 	switch options.Agent {
-	case config.AgentCodex, config.AgentClaude, config.AgentOpenCode:
+	case config.AgentCodex, config.AgentClaude, config.AgentOpenCode, config.AgentPi, config.AgentAntigravity:
 	default:
 		return sourceSelection{}, fmt.Errorf("unsupported import agent %q", options.Agent)
 	}
@@ -255,6 +255,24 @@ func selectSource(existing *config.Config, options Options) (sourceSelection, er
 				return sourceSelection{}, errors.New("home directory must not be empty for a global Claude import")
 			}
 			selection.path = filepath.Join(options.HomeDir, ".claude.json")
+		}
+	case config.AgentPi:
+		if selection.projectPath != "" {
+			selection.path = filepath.Join(selection.projectPath, ".pi", "mcp.json")
+		} else {
+			if options.HomeDir == "" {
+				return sourceSelection{}, errors.New("home directory must not be empty for a global Pi import")
+			}
+			selection.path = filepath.Join(options.HomeDir, ".pi", "agent", "mcp.json")
+		}
+	case config.AgentAntigravity:
+		if selection.projectPath != "" {
+			selection.path = filepath.Join(selection.projectPath, ".agents", "mcp_config.json")
+		} else {
+			if options.HomeDir == "" {
+				return sourceSelection{}, errors.New("home directory must not be empty for a global Antigravity import")
+			}
+			selection.path = filepath.Join(options.HomeDir, ".gemini", "config", "mcp_config.json")
 		}
 	case config.AgentOpenCode:
 		if selection.projectPath != "" {
@@ -337,6 +355,10 @@ func parse(agent config.Agent, data []byte) (map[string]config.MCP, int, error) 
 		return parseCodex(data)
 	case config.AgentClaude:
 		return parseClaude(data)
+	case config.AgentPi:
+		return parsePi(data)
+	case config.AgentAntigravity:
+		return parseAntigravity(data)
 	case config.AgentOpenCode:
 		return parseOpenCode(data)
 	default:
@@ -474,6 +496,77 @@ func parseClaude(data []byte) (map[string]config.MCP, int, error) {
 		result[name] = mcp
 	}
 	return result, skipped, nil
+}
+
+// Pi uses the Claude JSON layout, with inferred HTTP types and an alias.
+func parsePi(data []byte) (map[string]config.MCP, int, error) {
+	document, err := parseJSONCObject(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	if servers, ok := asObject(document["mcpServers"]); ok {
+		for _, raw := range servers {
+			if entry, ok := asObject(raw); ok {
+				if entry["type"] == "streamable-http" {
+					entry["type"] = "http"
+				}
+				if _, exists := entry["type"]; !exists {
+					if _, url := entry["url"]; url {
+						entry["type"] = "http"
+					}
+				}
+			}
+		}
+	}
+	normalized, err := json.Marshal(document)
+	if err != nil {
+		return nil, 0, err
+	}
+	return parseClaude(normalized)
+}
+
+// Antigravity uses the Claude JSON layout without a type field; remote servers
+// use serverUrl (or url), and "disabled": true suspends an entry.
+func parseAntigravity(data []byte) (map[string]config.MCP, int, error) {
+	document, err := parseJSONCObject(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	if servers, ok := asObject(document["mcpServers"]); ok {
+		for _, raw := range servers {
+			entry, ok := asObject(raw)
+			if !ok {
+				continue
+			}
+			if disabled, exists := entry["disabled"]; exists {
+				if _, conflict := entry["enabled"]; !conflict {
+					flag, ok := disabled.(bool)
+					if !ok {
+						return nil, 0, fmt.Errorf("Antigravity field %q must be a boolean, got %T", "disabled", disabled)
+					}
+					entry["enabled"] = !flag
+				}
+				delete(entry, "disabled")
+			}
+			if url, exists := entry["serverUrl"]; exists {
+				if _, conflict := entry["url"]; conflict {
+					return nil, 0, errors.New("Antigravity MCP entries must not set both serverUrl and url")
+				}
+				entry["url"] = url
+				delete(entry, "serverUrl")
+			}
+			if _, exists := entry["type"]; !exists {
+				if _, remote := entry["url"]; remote {
+					entry["type"] = "http"
+				}
+			}
+		}
+	}
+	normalized, err := json.Marshal(document)
+	if err != nil {
+		return nil, 0, err
+	}
+	return parseClaude(normalized)
 }
 
 func parseClaudeEntry(name string, entry map[string]any) (config.MCP, error) {

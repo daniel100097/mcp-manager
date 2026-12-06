@@ -238,6 +238,17 @@ func buildTargets(cfg *config.Config, options Options) ([]target, error) {
 		},
 	}
 
+	targets = append(targets,
+		target{
+			path: filepath.Join(options.HomeDir, ".pi", "agent", "mcp.json"), agent: config.AgentPi,
+			scope: "global", key: "mcpServers", format: formatJSON,
+		},
+		target{
+			path: filepath.Join(options.HomeDir, ".gemini", "config", "mcp_config.json"), agent: config.AgentAntigravity,
+			scope: "global", key: "mcpServers", format: formatJSON,
+		},
+	)
+
 	projectIDs := make([]string, 0, len(cfg.Projects))
 	explicitRoots := make(map[string]bool, len(cfg.Projects))
 	for id := range cfg.Projects {
@@ -277,13 +288,27 @@ func buildTargets(cfg *config.Config, options Options) ([]target, error) {
 					scope: id, projectID: id, key: "mcpServers", format: formatJSON,
 				},
 				target{
+					path: filepath.Join(root, ".pi", "mcp.json"), agent: config.AgentPi,
+					scope: id, projectID: id, key: "mcpServers", format: formatJSON,
+				},
+				target{
+					path: filepath.Join(root, ".agents", "mcp_config.json"), agent: config.AgentAntigravity,
+					scope: id, projectID: id, key: "mcpServers", format: formatJSON,
+				},
+				target{
 					path: filepath.Join(root, "opencode.json"), agent: config.AgentOpenCode,
 					scope: id, projectID: id, key: "mcp", format: formatJSON,
 				},
 			)
 		}
 	}
-	return targets, nil
+	enabled := targets[:0]
+	for _, destination := range targets {
+		if cfg.Options.HarnessEnabled(destination.agent) {
+			enabled = append(enabled, destination)
+		}
+	}
+	return enabled, nil
 }
 
 // resolveTargets follows symbolic links to the file behind each target.
@@ -424,10 +449,12 @@ func renderServer(
 	switch agent {
 	case config.AgentCodex:
 		return renderCodex(mcp, environment, headers, settings.inlineSecrets), nil
-	case config.AgentClaude:
+	case config.AgentClaude, config.AgentPi:
 		return renderClaude(mcp, environment, headers, settings.inlineSecrets), nil
 	case config.AgentOpenCode:
 		return renderOpenCode(mcp, environment, headers, settings.inlineSecrets), nil
+	case config.AgentAntigravity:
+		return renderAntigravity(mcp, environment, headers), nil
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agent)
 	}
@@ -483,6 +510,29 @@ func renderClaude(mcp config.MCP, environment, headers map[string]string, inline
 			headers[header] = "${" + variable + "}"
 		}
 	}
+	if len(headers) > 0 {
+		server["headers"] = headers
+	}
+	return server
+}
+
+// renderAntigravity writes Antigravity's mcp_config.json layout. Antigravity
+// does not expand variable references, so envFrom and headersFrom values are
+// omitted unless inlined; stdio servers inherit them from Antigravity's
+// environment, which is how the wrapper receives them.
+func renderAntigravity(mcp config.MCP, environment, headers map[string]string) map[string]any {
+	server := map[string]any{}
+	if mcp.Type == "stdio" {
+		server["command"] = mcp.Command
+		if len(mcp.Args) > 0 {
+			server["args"] = mcp.Args
+		}
+		if len(environment) > 0 {
+			server["env"] = environment
+		}
+		return server
+	}
+	server["serverUrl"] = mcp.URL
 	if len(headers) > 0 {
 		server["headers"] = headers
 	}

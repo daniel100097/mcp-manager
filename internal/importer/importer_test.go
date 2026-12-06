@@ -598,6 +598,8 @@ func writeSource(t *testing.T, options Options, data string) {
 		path = filepath.Join(options.HomeDir, ".claude.json")
 	case config.AgentOpenCode:
 		path = filepath.Join(options.UserConfigDir, "opencode", "opencode.json")
+	case config.AgentAntigravity:
+		path = filepath.Join(options.HomeDir, ".gemini", "config", "mcp_config.json")
 	default:
 		t.Fatalf("unsupported test agent %q", options.Agent)
 	}
@@ -626,4 +628,32 @@ func marshalConfig(t *testing.T, value *config.Config) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestImportAntigravityGlobal(t *testing.T) {
+	options := testOptions(t)
+	options.Agent = config.AgentAntigravity
+	writeFile(t, filepath.Join(options.HomeDir, ".gemini", "config", "mcp_config.json"), `{
+  "mcpServers": {
+    "local": {"command": "npx", "args": ["-y", "local-server"], "env": {"LEVEL": "debug"}},
+    "remote": {"serverUrl": "https://remote.example/mcp", "headers": {"X-Region": "eu"}},
+    "off": {"command": "skip-me", "disabled": true}
+  }
+}`)
+
+	got, result, err := Import(nil, options)
+	if err != nil {
+		t.Fatalf("Import() error = %v", err)
+	}
+	if result.Imported != 2 || result.Skipped != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	local := got.MCPs["local"]
+	if local.Type != "stdio" || local.Command != "npx" || local.Env["LEVEL"] != "debug" {
+		t.Fatalf("local = %#v", local)
+	}
+	remote := got.MCPs["remote"]
+	if remote.Type != "http" || remote.URL != "https://remote.example/mcp" || remote.Headers["X-Region"] != "eu" {
+		t.Fatalf("remote = %#v", remote)
+	}
 }

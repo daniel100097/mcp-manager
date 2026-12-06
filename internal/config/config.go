@@ -22,9 +22,11 @@ type Agent string
 const (
 	CurrentVersion = 2
 
-	AgentCodex    Agent = "codex"
-	AgentClaude   Agent = "claude"
-	AgentOpenCode Agent = "opencode"
+	AgentCodex       Agent = "codex"
+	AgentClaude      Agent = "claude"
+	AgentOpenCode    Agent = "opencode"
+	AgentPi          Agent = "pi"
+	AgentAntigravity Agent = "antigravity"
 
 	// StdioModeWrapper generates stdio entries that launch
 	// "mcp-manager stdio NAME"; the wrapper resolves the real command from the
@@ -51,8 +53,9 @@ type Config struct {
 }
 
 type Options struct {
-	InlineSecrets bool   `json:"inlineSecrets,omitempty"`
-	StdioMode     string `json:"stdioMode,omitempty"`
+	InlineSecrets bool           `json:"inlineSecrets,omitempty"`
+	StdioMode     string         `json:"stdioMode,omitempty"`
+	Harnesses     map[Agent]bool `json:"harnesses,omitempty"`
 }
 
 // WrapStdio reports whether generated stdio entries should launch the
@@ -60,6 +63,15 @@ type Options struct {
 // the wrapper.
 func (o Options) WrapStdio() bool {
 	return o.StdioMode != StdioModeDirect
+}
+
+// HarnessEnabled controls sync for an agent in every scope. Existing agents
+// remain enabled by default; Pi and Antigravity are opt-in.
+func (o Options) HarnessEnabled(agent Agent) bool {
+	if enabled, exists := o.Harnesses[agent]; exists {
+		return enabled
+	}
+	return agent == AgentCodex || agent == AgentClaude || agent == AgentOpenCode
 }
 
 type Scope struct {
@@ -828,6 +840,13 @@ func (c *Config) validateStatic(home string) error {
 	if c.Version != CurrentVersion {
 		return fmt.Errorf("unsupported config version %d (expected %d)", c.Version, CurrentVersion)
 	}
+	for agent := range c.Options.Harnesses {
+		switch agent {
+		case AgentCodex, AgentClaude, AgentOpenCode, AgentPi, AgentAntigravity:
+		default:
+			return fmt.Errorf("options.harnesses has unknown agent %q", agent)
+		}
+	}
 	switch c.Options.StdioMode {
 	case "", StdioModeWrapper, StdioModeDirect:
 	default:
@@ -1072,7 +1091,7 @@ func validateAgentList(label string, agents []Agent) error {
 	seen := make(map[Agent]struct{}, len(agents))
 	for _, agent := range agents {
 		switch agent {
-		case AgentCodex, AgentClaude, AgentOpenCode:
+		case AgentCodex, AgentClaude, AgentOpenCode, AgentPi, AgentAntigravity:
 		default:
 			return fmt.Errorf("%s has unknown disabled agent %q", label, agent)
 		}

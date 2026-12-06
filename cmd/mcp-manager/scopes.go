@@ -65,7 +65,7 @@ func toggleMCPScope(cfg *config.Config, name, projectID string, global, enabled 
 	} else if enabled {
 		if index < 0 {
 			scope.MCPs = append(scope.MCPs, name)
-			for _, other := range []config.Agent{config.AgentCodex, config.AgentClaude, config.AgentOpenCode} {
+			for _, other := range []config.Agent{config.AgentCodex, config.AgentClaude, config.AgentOpenCode, config.AgentPi, config.AgentAntigravity} {
 				if other != agent {
 					scope.DisabledAgents[name] = append(scope.DisabledAgents[name], other)
 				}

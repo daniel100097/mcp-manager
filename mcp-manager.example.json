@@ -3,7 +3,14 @@
   "version": 2,
   "options": {
     "inlineSecrets": false,
-    "stdioMode": "wrapper"
+    "stdioMode": "wrapper",
+    "harnesses": {
+      "codex": true,
+      "claude": true,
+      "opencode": true,
+      "pi": false,
+      "antigravity": false
+    }
   },
   "global": {
     "mcps": [

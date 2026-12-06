@@ -113,7 +113,7 @@ func TestCLIGlobalAndAgentChanges(t *testing.T) {
 	t.Chdir(environment.target)
 	cliOK(t, "enable", "tools", "--agent", "codex")
 	cfg = loadCentralConfig(t, central)
-	if !reflect.DeepEqual(cfg.Projects["target"].DisabledAgents["tools"], []config.Agent{config.AgentClaude, config.AgentOpenCode}) {
+	if !reflect.DeepEqual(cfg.Projects["target"].DisabledAgents["tools"], []config.Agent{config.AgentClaude, config.AgentOpenCode, config.AgentPi, config.AgentAntigravity}) {
 		t.Fatalf("first agent-specific enable activated other agents: %#v", cfg.Projects["target"])
 	}
 	cliOK(t, "enable", "tools", "--agent", "claude")
@@ -124,7 +124,7 @@ func TestCLIGlobalAndAgentChanges(t *testing.T) {
 	cfg = loadCentralConfig(t, central)
 	exclusions := cfg.Global.DisabledAgents["tools"]
 	slices.Sort(exclusions)
-	if !reflect.DeepEqual(exclusions, []config.Agent{config.AgentClaude, config.AgentOpenCode}) {
+	if !reflect.DeepEqual(exclusions, []config.Agent{config.AgentAntigravity, config.AgentClaude, config.AgentOpenCode, config.AgentPi}) {
 		t.Fatalf("global agent exclusions = %#v", cfg.Global.DisabledAgents["tools"])
 	}
 }

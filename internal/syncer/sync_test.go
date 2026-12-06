@@ -746,3 +746,60 @@ func TestDefaultLocalConfigPath(t *testing.T) {
 		t.Fatalf("DefaultLocalConfigPath() with override = %q, want %q", got, override)
 	}
 }
+
+func TestSyncAntigravityIsOptInAndWritesNativeLayout(t *testing.T) {
+	base := t.TempDir()
+	options := testOptions(t, base)
+	project := filepath.Join(base, "project")
+	mustMkdir(t, project)
+	cfg := &config.Config{
+		Version: config.CurrentVersion,
+		Options: config.Options{StdioMode: config.StdioModeDirect},
+		Global:  config.Scope{MCPs: []string{"filesystem"}},
+		Projects: map[string]config.Project{
+			"one": {Path: project, MCPs: []string{"remote"}},
+		},
+		MCPs: map[string]config.MCP{
+			"filesystem": {
+				Type: "stdio", Command: "npx", Args: []string{"-y", "@mcp/filesystem"},
+				Env: map[string]string{"LOG_LEVEL": "info"}, EnvFrom: []string{"MCP_TOKEN"},
+			},
+			"remote": {Type: "http", URL: "https://mcp.example.com/v1"},
+		},
+	}
+	globalPath := filepath.Join(options.HomeDir, ".gemini", "config", "mcp_config.json")
+	projectPath := filepath.Join(project, ".agents", "mcp_config.json")
+
+	if _, err := Sync(cfg, options); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	for _, path := range []string{globalPath, projectPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("Antigravity target %s written while harness disabled (err = %v)", path, err)
+		}
+	}
+
+	cfg.Options.Harnesses = map[config.Agent]bool{config.AgentAntigravity: true}
+	mustWrite(t, globalPath, []byte(`{"keep":true,"mcpServers":{"old":{"command":"old"}}}`), 0o600)
+	if _, err := Sync(cfg, options); err != nil {
+		t.Fatalf("Sync() error = %v", err)
+	}
+	global := readJSON(t, globalPath)
+	if global["keep"] != true {
+		t.Fatalf("unrelated Antigravity settings were not preserved: %#v", global)
+	}
+	servers := nestedMap(t, global, "mcpServers")
+	assertKeys(t, servers, "filesystem")
+	filesystem := nestedMap(t, servers, "filesystem")
+	if _, hasType := filesystem["type"]; hasType || filesystem["command"] != "npx" {
+		t.Fatalf("Antigravity stdio server = %#v", filesystem)
+	}
+	if env := nestedMap(t, filesystem, "env"); !reflect.DeepEqual(env, map[string]any{"LOG_LEVEL": "info"}) {
+		t.Fatalf("Antigravity env = %#v, want literal values only", env)
+	}
+
+	remote := nestedMap(t, readJSON(t, projectPath), "mcpServers", "remote")
+	if remote["command"] != "mcp-manager" {
+		t.Fatalf("Antigravity HTTP server was not wrapped: %#v", remote)
+	}
+}

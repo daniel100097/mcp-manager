@@ -70,6 +70,33 @@
           ],
           "default": "wrapper",
           "description": "wrapper launches stdio servers through mcp-manager; direct writes the real command only for assignments without disabled tools. HTTP servers always run through mcp-manager."
+        },
+        "harnesses": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Enable agent configuration sync globally, including projects and worktrees. Disabled harness files are untouched.",
+          "properties": {
+            "codex": {
+              "type": "boolean",
+              "default": true
+            },
+            "claude": {
+              "type": "boolean",
+              "default": true
+            },
+            "opencode": {
+              "type": "boolean",
+              "default": true
+            },
+            "pi": {
+              "type": "boolean",
+              "default": false
+            },
+            "antigravity": {
+              "type": "boolean",
+              "default": false
+            }
+          }
         }
       }
     },
@@ -78,7 +105,9 @@
       "enum": [
         "codex",
         "claude",
-        "opencode"
+        "opencode",
+        "pi",
+        "antigravity"
       ]
     },
     "identifier": {

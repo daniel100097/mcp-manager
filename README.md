@@ -1,7 +1,7 @@
 # mcp-manager
 
 `mcp-manager` keeps one central JSON configuration of MCP servers and generates
-the MCP sections used by Codex, Claude Code, and OpenCode. The central file,
+the MCP sections used by Codex, Claude Code, OpenCode, Pi, and Antigravity. The central file,
 optionally combined with a machine-specific local override file, is the sole
 source of truth; agent configs are generated outputs. It supports local
 `stdio` servers, remote streamable HTTP and SSE servers, global activation,
@@ -174,7 +174,8 @@ assignment.
 `enable NAME` and `disable NAME` add or remove an assignment in the selected
 scope. Use `--global` for the global assignment or `--project ID|PATH` for a
 specific project. They preserve the definition and assignments elsewhere.
-Adding `--agent codex`, `--agent claude`, or `--agent opencode` changes that
+Adding `--agent codex`, `--agent claude`, `--agent opencode`, `--agent pi`, or
+`--agent antigravity` changes that
 agent's exclusion in the selected scope instead of removing the assignment.
 If the MCP has no assignment in that scope, `enable NAME --agent AGENT`
 activates it for only that agent. On an existing assignment, it enables the
@@ -291,7 +292,7 @@ definitions only. An MCP is activated by listing its name in `global.mcps` or
 in a project's `mcps` list.
 
 Each activation scope has its own `disabledAgents` map from MCP name to an
-array containing `codex`, `claude`, and/or `opencode`. An exclusion applies
+array containing `codex`, `claude`, `opencode`, `pi`, and/or `antigravity`. An exclusion applies
 only to the scope containing that map: `global.disabledAgents` controls global
 outputs, while `projects.<id>.disabledAgents` controls only that project's
 outputs. Every map key must also appear in that scope's `mcps` list. This
@@ -318,6 +319,37 @@ manager selects that assignment's policy, including in inherited worktrees.
 The complete machine-readable definition is in
 [`mcp-manager.schema.json`](./mcp-manager.schema.json), with a ready-to-edit
 configuration in [`mcp-manager.example.json`](./mcp-manager.example.json).
+
+### Enable agent harnesses globally
+
+`options.harnesses` controls which agent integrations sync across global,
+project, and worktree scopes. Codex, Claude Code, and OpenCode default to
+`true`; Pi and Antigravity default to `false`. Omitted switches keep those
+defaults. For example, enable Pi and Antigravity and stop syncing OpenCode:
+
+```json
+{
+  "options": {
+    "harnesses": {
+      "opencode": false,
+      "pi": true,
+      "antigravity": true
+    }
+  }
+}
+```
+
+Run `mcp-manager sync` after editing these options. Disabled harness files
+are left untouched, including previously generated MCP entries. Use
+`disabledAgents` to remove individual MCPs from an enabled harness instead.
+These switches can also be set in the machine-specific local override.
+Pi support uses its native MCP configuration and requires a Pi version with
+built-in MCP support. Restart Pi or run `/reload` after sync.
+
+The `antigravity` harness writes the `mcp_config.json` shared by the
+Antigravity CLI (`agy`), IDE, and app. Sync owns its whole `mcpServers` map,
+so import existing Antigravity servers first with
+`mcp-manager import --from antigravity` before enabling it.
 
 ## Local overrides
 
@@ -484,6 +516,8 @@ always use the manager**, including in direct stdio mode.
 | Codex | `~/.codex/config.toml` | `.codex/config.toml` | `mcp_servers` |
 | Claude Code | `~/.claude.json` | `.mcp.json` | `mcpServers` |
 | OpenCode | `<user-config-dir>/opencode/opencode.json` | `opencode.json` | `mcp` |
+| Pi | `~/.pi/agent/mcp.json` | `.pi/mcp.json` | `mcpServers` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` |
 
 OpenCode's current project filename is `opencode.json`, without a leading dot.
 The `.opencode/` directory is used for other OpenCode resources.
@@ -520,8 +554,9 @@ these forms:
 | Target | `envFrom` | `headersFrom`, `urlFrom` |
 | --- | --- | --- |
 | Codex | `env_vars` | `env_vars` |
-| Claude Code | `${VARIABLE}` | `${VARIABLE}` |
+| Claude Code / Pi | `${VARIABLE}` | `${VARIABLE}` |
 | OpenCode | `{env:VARIABLE}` | `{env:VARIABLE}` |
+| Antigravity | inherited from the agent's environment | inherited from the agent's environment |
 
 To resolve those variables immediately and write their current values as
 literal strings, enable the config option or pass the CLI flag:
@@ -554,7 +589,7 @@ mcp-manager import --from claude --project api
 mcp-manager import --from opencode --local --dry-run
 ```
 
-`--from` accepts `codex`, `claude`, or `opencode`. `--local` imports the current
+`--from` accepts `codex`, `claude`, `opencode`, `pi`, or `antigravity`. `--local` imports the current
 project's file; `--project ID|PATH` selects a registered project. The previous
 `--project ID=PATH` form still registers a project and imports its file in one
 step. Without a scope flag, import reads the selected agent's global file for

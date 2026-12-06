@@ -262,7 +262,7 @@ func runScopeCommand(args []string, stdout, stderr io.Writer, command scopeComma
 	projectOption := flags.String("project", "", "project ID or path; defaults to the current directory")
 	global := flags.Bool("global", false, "use global scope; move transfers the selected project's assignment")
 	local := flags.Bool("local", false, "use project scope (default)")
-	agent := flags.String("agent", "", "enable or disable only this agent: codex, claude, or opencode")
+	agent := flags.String("agent", "", "enable or disable only this agent: codex, claude, opencode, pi, or antigravity")
 	var tools mcpStringFlags
 	flags.Var(&tools, "tool", "exact tool name to enable or disable in this scope (repeatable)")
 	flags.Usage = func() {
@@ -305,8 +305,8 @@ func runScopeCommand(args []string, stdout, stderr io.Writer, command scopeComma
 		fmt.Fprintln(stderr, "error: --agent is only supported by enable and disable")
 		return 2
 	}
-	if *agent != "" && *agent != "codex" && *agent != "claude" && *agent != "opencode" {
-		fmt.Fprintln(stderr, "error: --agent must be codex, claude, or opencode")
+	if *agent != "" && *agent != "codex" && *agent != "claude" && *agent != "opencode" && *agent != "pi" && *agent != "antigravity" {
+		fmt.Fprintln(stderr, "error: --agent must be codex, claude, opencode, pi, or antigravity")
 		return 2
 	}
 	source, err := configFlags.source()
@@ -476,7 +476,7 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("import", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configFlags := addConfigFlags(flags, defaultConfig)
-	from := flags.String("from", "", "source agent: codex, claude, or opencode (required)")
+	from := flags.String("from", "", "source agent: codex, claude, opencode, pi, or antigravity (required)")
 	project := flags.String("project", "", "project ID or path, or ID=PATH to register and import")
 	local := flags.Bool("local", false, "import the current project's configuration")
 	global := flags.Bool("global", false, "import the global configuration (default)")
@@ -591,10 +591,10 @@ func runImport(args []string, stdout, stderr io.Writer) int {
 func parseAgent(value string) (config.Agent, error) {
 	agent := config.Agent(value)
 	switch agent {
-	case config.AgentCodex, config.AgentClaude, config.AgentOpenCode:
+	case config.AgentCodex, config.AgentClaude, config.AgentOpenCode, config.AgentPi, config.AgentAntigravity:
 		return agent, nil
 	default:
-		return "", fmt.Errorf("--from must be one of codex, claude, or opencode; got %q", value)
+		return "", fmt.Errorf("--from must be one of codex, claude, opencode, pi, or antigravity; got %q", value)
 	}
 }
 

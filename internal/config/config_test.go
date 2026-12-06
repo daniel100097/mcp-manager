@@ -599,7 +599,7 @@ func TestSourceLoadAppliesLocalOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Source.Load() error = %v", err)
 	}
-	if cfg.Options != (Options{InlineSecrets: true, StdioMode: StdioModeDirect}) {
+	if !reflect.DeepEqual(cfg.Options, Options{InlineSecrets: true, StdioMode: StdioModeDirect}) {
 		t.Fatalf("options = %#v, want merged options", cfg.Options)
 	}
 	if !reflect.DeepEqual(cfg.Global.MCPs, []string{"shared", "extra"}) {

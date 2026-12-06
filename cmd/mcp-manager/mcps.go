@@ -45,7 +45,7 @@ func runMCPAdd(args []string, stdout, stderr io.Writer) int {
 	flags.Var(&headers, "header", "HTTP header NAME=VALUE (repeatable)")
 	flags.Var(&headersFrom, "header-from", "HTTP header NAME=ENV_VAR read from the environment (repeatable)")
 	flags.Var(&disabledTools, "disabled-tool", "exact tool name to exclude in this scope (repeatable)")
-	flags.Var(&disabledAgents, "disabled-agent", "agent to exclude in this scope: codex, claude, or opencode (repeatable)")
+	flags.Var(&disabledAgents, "disabled-agent", "agent to exclude in this scope: codex, claude, opencode, pi, or antigravity (repeatable)")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, `Usage: mcp-manager add NAME [options] -- COMMAND [ARGS...]
        mcp-manager add NAME --url URL|--url-from VAR [--sse] [options]

@@ -75,7 +75,7 @@ func TestMoveCommandMovesGlobalMCPAndSynchronizesTargets(t *testing.T) {
 	if agents := got.Projects["target"].DisabledAgents["tools"]; !reflect.DeepEqual(agents, []config.Agent{config.AgentOpenCode}) {
 		t.Fatalf("moved project exclusions = %#v, want [opencode]", agents)
 	}
-	if got.Schema != cfg.Schema || got.Options != cfg.Options ||
+	if got.Schema != cfg.Schema || !reflect.DeepEqual(got.Options, cfg.Options) ||
 		got.Projects["target"].Path != cfg.Projects["target"].Path ||
 		got.Projects["other"].Path != cfg.Projects["other"].Path {
 		t.Fatalf("move changed central settings or project paths:\n got  %#v\n want %#v", got, cfg)
@@ -256,7 +256,7 @@ func TestEnableCommandAddsProjectAndSynchronizesTargets(t *testing.T) {
 	if _, exists := got.Projects["target"].DisabledAgents["tools"]; exists {
 		t.Fatalf("enable unexpectedly created project exclusions: %#v", got.Projects["target"].DisabledAgents)
 	}
-	if got.Schema != cfg.Schema || got.Options != cfg.Options ||
+	if got.Schema != cfg.Schema || !reflect.DeepEqual(got.Options, cfg.Options) ||
 		got.Projects["target"].Path != cfg.Projects["target"].Path ||
 		got.Projects["other"].Path != cfg.Projects["other"].Path {
 		t.Fatalf("enable changed central settings or project paths:\n got  %#v\n want %#v", got, cfg)
@@ -411,7 +411,7 @@ func TestDisableCommandRemovesProjectAndSynchronizesTargets(t *testing.T) {
 	if _, exists := got.Projects["target"].DisabledAgents["tools"]; exists {
 		t.Fatalf("disable retained orphaned project exclusions: %#v", got.Projects["target"].DisabledAgents)
 	}
-	if got.Schema != cfg.Schema || got.Options != cfg.Options ||
+	if got.Schema != cfg.Schema || !reflect.DeepEqual(got.Options, cfg.Options) ||
 		got.Projects["target"].Path != cfg.Projects["target"].Path ||
 		got.Projects["other"].Path != cfg.Projects["other"].Path {
 		t.Fatalf("disable changed central settings or project paths:\n got  %#v\n want %#v", got, cfg)
