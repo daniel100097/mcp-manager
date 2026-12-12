@@ -1,4 +1,5 @@
 pub mod activity_logs;
+pub mod agent_management;
 pub mod auth;
 pub mod bridge;
 pub mod credentials;

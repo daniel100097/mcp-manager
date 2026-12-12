@@ -21,6 +21,7 @@ use crate::models::{
 };
 use crate::services::audit::{self, NewActivityLog};
 use crate::services::js_runtime::{self, JsToolError};
+use crate::services::management;
 use crate::services::policy::{self, PolicyInput, ResolvedToolCall};
 use crate::services::staged_uploads;
 use crate::services::upstream_mcp::{self, UpstreamMcpError};
@@ -47,6 +48,8 @@ pub struct GatewayContext {
     pub agent_raw: Option<String>,
     pub client_ip: Option<String>,
     pub gateway_paused: bool,
+    /// The account owner lets agents change the setup through the `mcp_manager__*` tools.
+    pub management_enabled: bool,
     pub machine_is_enabled: bool,
     pub via_bridge: bool,
 }
@@ -234,6 +237,9 @@ impl ServerHandler for GatewayServerHandler {
                     if has_upload_tool && let Some(upload_tool) = create_upload_tool_definition() {
                         parsed_tools.push(upload_tool);
                     }
+                    if gw.management_enabled {
+                        parsed_tools.extend(management::tool_definitions());
+                    }
                     parsed_tools
                 };
 
@@ -330,6 +336,10 @@ impl ServerHandler for GatewayServerHandler {
                 // Built-in staged upload staging tool.
                 if raw_name == CREATE_UPLOAD_TOOL_NAME {
                     return handle_create_upload_call(&gw, raw_args, req_summary, started).await;
+                }
+
+                if management::is_management_tool(&raw_name) {
+                    return handle_management_call(&gw, &raw_name, raw_args, req_summary, started).await;
                 }
 
                 let resolved = match policy::authorize_tool_call(&gw.policy_input(), &raw_name).await {
@@ -652,6 +662,68 @@ async fn handle_create_upload_call(
             Ok(CallToolResult::error(vec![ContentBlock::text(client_err)]).into())
         }
     }
+}
+
+/// Runs one of the built-in tools that change the owner's setup, if the owner has switched them on.
+async fn handle_management_call(
+    gw: &GatewayContext,
+    name: &str,
+    raw_args: Option<rmcp::model::JsonObject>,
+    req_summary: Option<Value>,
+    started: Instant,
+) -> Result<CallToolResponse, McpError> {
+    let outcome = if gw.management_enabled {
+        management::call(gw, name, raw_args.unwrap_or_default())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, tool = name, "management tool failed");
+                McpError::internal_error("Internal gateway error", None)
+            })?
+    } else {
+        Err("Agent management is switched off for this account. Its owner can switch it on in the mcp-manager settings.".to_owned())
+    };
+
+    let (status, summary, result) = match outcome {
+        Ok(value) => {
+            let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+            let summary = json!({ "bytes": text.len() });
+            (
+                ACTIVITY_STATUS_OK,
+                summary,
+                CallToolResult::success(vec![ContentBlock::text(text)]),
+            )
+        }
+        Err(message) => {
+            let status = if gw.management_enabled {
+                ACTIVITY_STATUS_ERROR
+            } else {
+                ACTIVITY_STATUS_DENIED
+            };
+            let summary = json!({ "error": message });
+            (
+                status,
+                summary,
+                CallToolResult::error(vec![ContentBlock::text(message)]),
+            )
+        }
+    };
+
+    audit::record_activity_logged(gw.build_activity(
+        "tools/call",
+        Some(TARGET_KIND_GATEWAY),
+        None,
+        None,
+        None,
+        Some(name.to_owned()),
+        status,
+        req_summary,
+        Some(summary),
+        None,
+        started.elapsed().as_millis() as u64,
+    ))
+    .await;
+
+    Ok(result.into())
 }
 
 /// Builds a stateless `StreamableHttpService` capturing the current request's `LaravelContext`

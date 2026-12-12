@@ -488,6 +488,25 @@ An owner can offer a remote MCP server to every other user of the instance (`POS
 - **Execution:** `authorize_tool_call` and the Tool Tester resolve a linked server to its shared source (`policy::connection_server`) and call upstream through the owner's server and credentials. Activity is logged for the calling user only.
 - **The owner's switches apply to everyone:** a linked server works only while its source is shared and enabled, and a tool only while the owner has it enabled and it still exists upstream; this is checked on every `tools/list` and `tools/call`. Linked tool copies are refreshed when the owner syncs, toggles a tool, or changes sharing, and on the linked server's "Refresh tools". After the owner stops sharing, linked servers remain in other accounts but are unavailable until the server is shared again. Deleting the shared server deletes its linked servers.
 
+### 5.7 Agent Management Tools (`mcp_manager__*`)
+An account owner can let agents change the mcp-manager setup itself. `users.agent_management_enabled` (default `false`; `POST`/`DELETE /settings/agent-management`, a switch on the account settings page) is a single account-wide switch. While it is on, `tools/list` on the gateway additionally offers the built-in tools below to every agent using one of the owner's machine tokens; while it is off they are not listed and calling one is denied. Calls are logged like other gateway tools (`target_kind = gateway`), with secret arguments redacted, and are blocked by the pause and machine kill switches.
+
+| Tool | Effect |
+| --- | --- |
+| `mcp_manager__get_setup` | Machines, projects, MCP servers with their tools, custom tools, where each is added, and the *names* of stored credentials. For a remote server only the endpoint host is returned. |
+| `mcp_manager__set_server_enabled`, `mcp_manager__set_tool_enabled` | The server and tool switches. |
+| `mcp_manager__assign`, `mcp_manager__unassign` | Add or remove a server or custom tool on a machine or project (`enabled: false` switches it off for a project). |
+| `mcp_manager__create_remote_server` | Register a remote server (`none`, `bearer_token`, `custom_header`, `query_param`; SSRF-validated like the web form). A given secret becomes a new credential. OAuth servers are connected in the web UI. |
+| `mcp_manager__create_local_server` | Register a local stdio server and add it to the calling machine, optionally with a secret injected as an environment variable and `local_only`. |
+| `mcp_manager__set_credential` | Store a static secret, or replace the secret of the credential with that name. |
+| `mcp_manager__sync_server` | Fetch a server's current tool list. |
+
+**What agents can not do, by construction:**
+- **Read a secret.** No tool returns one, and none lets an existing credential be attached to a new or changed endpoint: a server's URL, auth settings, and command are immutable through these tools, and secrets can only be supplied together with the server that uses them. A local server that injects a stored credential can not be assigned through these tools, because the bridge would deliver that secret to the agent's machine.
+- **Run commands on other machines.** A local server can only be added to the machine the calling token belongs to, never to another machine or to a project.
+- **Destroy.** Nothing is deleted; servers and tools are switched off or unassigned instead.
+- **Leave their account.** Everything is looked up by slug within the token owner's account.
+
 ---
 
 ## 6. Custom JavaScript MCP Tools & Staged File Uploads
@@ -637,6 +656,7 @@ The UI follows a calm, high-clarity light control-plane aesthetic:
 | **Machines** | `GET/POST /machines`, `GET/PATCH/DELETE /machines/{machine}` | `machines` | `Machines/Index`, `Machines/Show` (tabs: Overview & Connect, Tokens, Machine-wide MCPs, Effective Tools + Tester) |
 | **Shared MCP Servers** | `POST/DELETE /mcp-servers/{mcp_server}/share`, `POST /mcp-servers/{mcp_server}/links` | `mcp_server_shares`, `mcp_server_links` | `McpServers/Show` (owner's "Share with all users" switch; read-only linked server view), `McpServers/Index` ("Shared with you") |
 | **Local MCP Servers** | `POST /local-mcp-servers`, `PATCH /local-mcp-servers/{mcp_server}` | `local_mcp_servers` | `McpServers/Create` ("Local (stdio via bridge)" form), `McpServers/Show` (launch settings; list, toggles, and deletion are shared with remote servers) |
+| **Agent Management Switch** | `POST/DELETE /settings/agent-management` | `agent_management` | `Settings/Profile` ("Agent management" switch, off by default; see §5.7) |
 | **Token Management** | `GET /tokens`, `POST /machines/{machine}/tokens`, `DELETE /machine-tokens/{token}`, `GET /machine-token-secrets` | `machine_tokens`, `machine_token_secrets` | `Tokens/Index` (all tokens across machines shown in full with copy, optional `bound_agent_slug` & `bound_project_id`, revoke) |
 | **Connect Flow** | `GET /machines/{machine}/connect` (`?project=...`) | `machine_connections::show` | `Machines/Connect` (agent selector: Claude Code, Codex, Cursor, OpenCode, Antigravity, T3 Code, Generic HTTP; always includes `?agent=<slug>`, optional `?project=<key>` where client supports per-project configs; offers env-var snippets like `${MCP_MANAGER_TOKEN}` / `bearer_token_env_var` AND inline-token snippets during one-time creation for GUI-launched apps) |
 | **Projects** | `GET/POST /projects`, `GET/PATCH/DELETE /projects/{project}` | `projects` | `Projects/Index` (`Auto-discovered` vs `Manual` badges), `Projects/Show` (servers and tools added to the project with one-click "Add", per-project off switch, the tools agents get + Tester with machine selector, connect snippets in a modal behind "Connect agent") |

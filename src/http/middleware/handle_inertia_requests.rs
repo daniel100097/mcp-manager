@@ -29,6 +29,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                     "email": user.email,
                     "email_verified_at": user.email_verified_at,
                     "gateway_paused": user.gateway_paused,
+                    "agent_management_enabled": user.agent_management_enabled,
                     "has_password": user.has_password(),
                 })),
                 Some(json!({

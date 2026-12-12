@@ -1,8 +1,8 @@
-import { Form, Head, Link, router } from '@inertiajs/react';
+import { Form, Head, Link, router, usePage } from '@inertiajs/react';
 import { useState } from 'react';
-import { Button, Card, ConfirmDialog, Field, Input, PageHeader } from '../../components/ui';
+import { Button, Card, ConfirmDialog, Field, Input, PageHeader, ToggleSwitch } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import type { SsoProviderOption, UserIdentity } from '../../types';
+import type { SharedProps, SsoProviderOption, UserIdentity } from '../../types';
 
 interface Props {
     profile: {
@@ -16,6 +16,15 @@ interface Props {
 
 export default function ProfileSettings({ profile, identities, sso_providers }: Props) {
     const [unlinkingIdentity, setUnlinkingIdentity] = useState<UserIdentity | null>(null);
+    const agentManagementEnabled = usePage<SharedProps>().props.auth.user?.agent_management_enabled ?? false;
+
+    const setAgentManagement = (enabled: boolean) => {
+        if (enabled) {
+            router.post('/settings/agent-management', {}, { preserveScroll: true });
+        } else {
+            router.delete('/settings/agent-management', { preserveScroll: true });
+        }
+    };
 
     return (
         <AppLayout>
@@ -92,6 +101,31 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                         </>
                     )}
                 </Form>
+            </Card>
+
+            <Card
+                title="Agent management"
+                description="Lets agents change this mcp-manager setup through the gateway, with tools named mcp_manager__…"
+            >
+                <div className="flex items-start justify-between gap-4 px-5 pb-5">
+                    <div className="min-w-0 text-[13px] text-zinc-500">
+                        <p>
+                            When on, every agent connected with one of your machine tokens can view your setup, switch
+                            servers and tools on or off, add or remove them on machines and projects, create new MCP
+                            servers, and store or replace credentials.
+                        </p>
+                        <p className="mt-2">
+                            Agents can never read a stored secret, delete anything, or change the URL or command of an
+                            existing server. Local servers they create can only be added to the machine they run on.
+                            Leave this off unless you trust every agent that holds one of your tokens.
+                        </p>
+                    </div>
+                    <ToggleSwitch
+                        checked={agentManagementEnabled}
+                        onChange={setAgentManagement}
+                        label="Let agents manage mcp-manager"
+                    />
+                </div>
             </Card>
 
             <Card

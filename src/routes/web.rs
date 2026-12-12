@@ -3,10 +3,10 @@ use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, local_mcp_servers, machine_connections,
-    machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_links, mcp_server_oauth,
-    mcp_server_shares, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings, tool_execution_uploads,
-    tool_executions,
+    activity_logs, agent_management, auth, credentials, custom_tools, dashboard, gateway_pauses, local_mcp_servers,
+    machine_connections, machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_links,
+    mcp_server_oauth, mcp_server_shares, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings,
+    tool_execution_uploads, tool_executions,
 };
 
 pub fn routes(route: &mut Router) {
@@ -27,6 +27,9 @@ pub fn routes(route: &mut Router) {
 
         route.post("/gateway/pause", gateway_pauses::store);
         route.delete("/gateway/pause", gateway_pauses::destroy);
+
+        route.post("/settings/agent-management", agent_management::store);
+        route.delete("/settings/agent-management", agent_management::destroy);
 
         route.get("/machines", machines::index);
         route.post("/machines", machines::store);

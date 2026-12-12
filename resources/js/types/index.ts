@@ -4,6 +4,7 @@ export interface AuthUser {
     email: string;
     email_verified_at: string | null;
     gateway_paused: boolean;
+    agent_management_enabled: boolean;
     has_password: boolean;
 }
 

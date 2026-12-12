@@ -258,6 +258,7 @@ async fn build_gateway_context(
         agent_raw,
         client_ip,
         gateway_paused: user.gateway_paused,
+        management_enabled: user.agent_management_enabled,
         machine_is_enabled: machine.is_enabled,
         via_bridge: request.header(BRIDGE_HEADER).is_some(),
     }))

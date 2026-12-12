@@ -18,6 +18,9 @@ pub struct User {
     pub remember_token: Option<RememberToken>,
     #[default]
     pub gateway_paused: bool,
+    /// Whether agents get the built-in tools that change this account's mcp-manager setup.
+    #[default]
+    pub agent_management_enabled: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
