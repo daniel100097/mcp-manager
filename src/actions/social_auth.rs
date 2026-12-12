@@ -1,16 +1,16 @@
-use laravel::auth::RememberToken;
 use laravel::auth::social;
 use laravel::db;
 use laravel::hash::PasswordHash;
-use laravel::model::{create, update};
+use laravel::model::create;
 
 use crate::config::services::PlatformConfig;
-use crate::models::{MachineToken, User, UserIdentity};
+use crate::models::{User, UserIdentity};
 use crate::social::storage_provider_key;
 
 pub enum SocialAuthOutcome {
     Authenticated(Box<User>),
     EmailUnverified,
+    AccountUnverified,
     RegistrationDisabled,
     DomainNotAllowed,
 }
@@ -34,8 +34,7 @@ pub async fn resolve_or_register_social_user(profile: &social::User) -> laravel:
     let email = email.trim().to_ascii_lowercase();
 
     if let Some(user) = User::first_where(User::email.eq(&email)).await? {
-        let user = link_existing_user_by_verified_email(user, &provider_key, &profile.id, &email).await?;
-        return Ok(SocialAuthOutcome::Authenticated(Box::new(user)));
+        return link_existing_user_by_verified_email(user, &provider_key, &profile.id, &email).await;
     }
 
     let config = laravel::config();
@@ -88,8 +87,7 @@ pub async fn resolve_or_register_social_user(profile: &social::User) -> laravel:
                 return Ok(SocialAuthOutcome::Authenticated(Box::new(user)));
             }
             if let Some(user) = User::first_where(User::email.eq(&email)).await? {
-                let user = link_existing_user_by_verified_email(user, &provider_key, &profile.id, &email).await?;
-                return Ok(SocialAuthOutcome::Authenticated(Box::new(user)));
+                return link_existing_user_by_verified_email(user, &provider_key, &profile.id, &email).await;
             }
             Err(err)
         }
@@ -98,46 +96,19 @@ pub async fn resolve_or_register_social_user(profile: &social::User) -> laravel:
 }
 
 async fn link_existing_user_by_verified_email(
-    mut user: User,
+    user: User,
     provider_key: &str,
     provider_subject: &str,
     email: &str,
-) -> laravel::Result<User> {
-    let was_unverified = user.email_verified_at.is_none();
+) -> laravel::Result<SocialAuthOutcome> {
+    // Refuse to auto-link unverified local accounts so a pre-seeded account can never be
+    // handed to a victim or hijacked via SSO email matching.
+    if user.email_verified_at.is_none() {
+        return Ok(SocialAuthOutcome::AccountUnverified);
+    }
+
     let user_id = user.id;
-
     db::transaction(async |_tx| {
-        // When claiming an unverified local account, wipe every credential, SSO link,
-        // active machine token, and web session an attacker could have planted first.
-        if was_unverified {
-            let now = laravel::now();
-            update!(user {
-                password: None::<PasswordHash>,
-                remember_token: None::<RememberToken>,
-                email_verified_at: Some(now.clone()),
-            })
-            .await?;
-
-            UserIdentity::query()
-                .filter(UserIdentity::user_id.eq(user_id))
-                .delete()
-                .await?;
-
-            update!(
-                MachineToken::query().filter(
-                    MachineToken::user_id.eq(user_id) & MachineToken::revoked_at.is_null()
-                ) {
-                    revoked_at: Some(now),
-                }
-            )
-            .await?;
-
-            let uid = user_id as i64;
-            db::query!("DELETE FROM sessions WHERE user_id = {uid}")
-                .delete()
-                .await?;
-        }
-
         let already_linked = UserIdentity::query()
             .filter(UserIdentity::provider.eq(provider_key) & UserIdentity::provider_subject.eq(provider_subject))
             .exists()
@@ -153,9 +124,11 @@ async fn link_existing_user_by_verified_email(
             .await?;
         }
 
-        Ok(user)
+        Ok(())
     })
-    .await
+    .await?;
+
+    Ok(SocialAuthOutcome::Authenticated(Box::new(user)))
 }
 
 pub async fn link_social_identity(user: &User, profile: &social::User) -> laravel::Result<Result<(), &'static str>> {

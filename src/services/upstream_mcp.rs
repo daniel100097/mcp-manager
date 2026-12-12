@@ -3,34 +3,52 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use http::{HeaderName, HeaderValue};
 use laravel::cache;
 use laravel::context::Context as LaravelContext;
 use laravel::model::update;
 use laravel::prelude::*;
 use oauth2::TokenResponse;
-use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientJsonRpcMessage, JsonObject, Tool};
 use rmcp::service::{RoleClient, RunningService, ServiceExt};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, CredentialRefreshGuard, CredentialStore, OAuthClientConfig,
+    OAuthHttpClient, OAuthHttpClientError, OAuthHttpClientFuture, OAuthHttpRedirectPolicy, OAuthHttpRequest,
     StateStore, StoredAuthorizationState, StoredCredentials,
 };
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    SseError, StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError,
+    StreamableHttpPostResponse, StreamableHttpResponseLimits,
+};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock};
+use url::Url;
 
 use crate::config::services::PlatformConfig;
 use crate::models::{
     AUTH_MODE_BEARER_TOKEN, AUTH_MODE_CUSTOM_HEADER, AUTH_MODE_NONE, AUTH_MODE_OAUTH2, AUTH_MODE_QUERY_PARAM,
     CREDENTIAL_KIND_OAUTH2, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, McpServer,
     OAUTH_STATUS_CONNECTED, OAUTH_STATUS_DISCONNECTED, OAUTH_STATUS_EXPIRED, OAuthServerConfig,
+    url_matches_allowed_hosts,
 };
 use crate::services::ssrf::{self, SsrfError};
 
 const IDLE_EVICTION_TTL: Duration = Duration::from_secs(600);
-const FORBIDDEN_CUSTOM_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
+const MAX_OAUTH_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_OAUTH_REDIRECT_HOPS: usize = 5;
+
+pub const FORBIDDEN_CUSTOM_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "accept",
+    "mcp-session-id",
+    "mcp-protocol-version",
+];
 
 #[derive(Debug, Error)]
 pub enum UpstreamMcpError {
@@ -59,10 +77,262 @@ pub struct ListedUpstreamTools {
     pub protocol_version: Option<String>,
 }
 
+/// Wraps `reqwest::Client` so every `StreamableHttpClient` error strips its URL via
+/// `without_url()` before `rmcp` can log or propagate it (preventing `query_param` leaks).
+#[derive(Debug, Clone)]
+struct SanitizedStreamableClient(reqwest::Client);
+
+#[derive(Debug, Error)]
+#[error("{0}")]
+struct SanitizedHttpError(String);
+
+fn map_streamable_err(err: StreamableHttpError<reqwest::Error>) -> StreamableHttpError<SanitizedHttpError> {
+    match err {
+        StreamableHttpError::Sse(e) => StreamableHttpError::Sse(e),
+        StreamableHttpError::Io(e) => StreamableHttpError::Io(e),
+        StreamableHttpError::Client(e) => StreamableHttpError::Client(SanitizedHttpError(e.without_url().to_string())),
+        StreamableHttpError::HttpStatus(e) => StreamableHttpError::HttpStatus(e),
+        StreamableHttpError::UnexpectedEndOfStream => StreamableHttpError::UnexpectedEndOfStream,
+        StreamableHttpError::UnexpectedServerResponse(s) => {
+            StreamableHttpError::UnexpectedServerResponse(strip_url_query_params(&s).into())
+        }
+        StreamableHttpError::ResponseBodyTooLarge { max_size } => {
+            StreamableHttpError::ResponseBodyTooLarge { max_size }
+        }
+        StreamableHttpError::UnexpectedContentType(ct) => StreamableHttpError::UnexpectedContentType(ct),
+        StreamableHttpError::ServerDoesNotSupportSse => StreamableHttpError::ServerDoesNotSupportSse,
+        StreamableHttpError::ServerDoesNotSupportDeleteSession => {
+            StreamableHttpError::ServerDoesNotSupportDeleteSession
+        }
+        StreamableHttpError::TokioJoinError(e) => StreamableHttpError::TokioJoinError(e),
+        StreamableHttpError::Deserialize(e) => StreamableHttpError::Deserialize(e),
+        StreamableHttpError::TransportChannelClosed => StreamableHttpError::TransportChannelClosed,
+        StreamableHttpError::MissingSessionIdInResponse => StreamableHttpError::MissingSessionIdInResponse,
+        StreamableHttpError::Auth(e) => StreamableHttpError::Auth(e),
+        StreamableHttpError::AuthRequired(e) => StreamableHttpError::AuthRequired(e),
+        StreamableHttpError::InsufficientScope(e) => StreamableHttpError::InsufficientScope(e),
+        other => StreamableHttpError::Client(SanitizedHttpError(strip_url_query_params(&other.to_string()))),
+    }
+}
+
+impl StreamableHttpClient for SanitizedStreamableClient {
+    type Error = SanitizedHttpError;
+
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.0
+            .post_message(uri, message, session_id, auth_header, custom_headers)
+            .await
+            .map_err(map_streamable_err)
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.0
+            .post_message_with_max_sse_event_size(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await
+            .map_err(map_streamable_err)
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.0
+            .post_message_with_response_limits(uri, message, session_id, auth_header, custom_headers, limits)
+            .await
+            .map_err(map_streamable_err)
+    }
+
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<(), StreamableHttpError<Self::Error>> {
+        self.0
+            .delete_session(uri, session_id, auth_header, custom_headers)
+            .await
+            .map_err(map_streamable_err)
+    }
+
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<futures::stream::BoxStream<'static, Result<sse_stream::Sse, SseError>>, StreamableHttpError<Self::Error>>
+    {
+        self.0
+            .get_stream(uri, session_id, last_event_id, auth_header, custom_headers)
+            .await
+            .map_err(map_streamable_err)
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<futures::stream::BoxStream<'static, Result<sse_stream::Sse, SseError>>, StreamableHttpError<Self::Error>>
+    {
+        self.0
+            .get_stream_with_max_sse_event_size(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await
+            .map_err(map_streamable_err)
+    }
+}
+
+/// SSRF-hardened `OAuthHttpClient` for `rmcp::transport::auth::AuthorizationManager`:
+/// enforces `no_proxy()`, `SafeDnsResolver`, IP-literal pre-checks, bounded response bodies,
+/// zero redirects on `Stop` (token requests), and per-hop SSRF revalidation on `Follow`.
+struct SafeOAuthHttpClient {
+    client: reqwest::Client,
+    allow_private: bool,
+}
+
+impl SafeOAuthHttpClient {
+    fn new(allow_private: bool) -> Result<Self, SsrfError> {
+        let client = ssrf::build_safe_http_client(Duration::from_secs(30), allow_private)?;
+        Ok(Self { client, allow_private })
+    }
+}
+
+impl OAuthHttpClient for SafeOAuthHttpClient {
+    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
+        Box::pin(async move {
+            let OAuthHttpRequest {
+                request: initial_req,
+                redirect_policy,
+                timeout,
+                ..
+            } = request;
+
+            let method = initial_req.method().clone();
+            let headers = initial_req.headers().clone();
+            let body_bytes = initial_req.body().clone();
+            let mut current_url = ssrf::validate_outbound_url(&initial_req.uri().to_string(), self.allow_private)
+                .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+
+            let mut hops = 0usize;
+            loop {
+                let mut builder = self.client.request(method.clone(), current_url.clone());
+                if let Some(t) = timeout {
+                    builder = builder.timeout(t);
+                }
+                for (name, val) in &headers {
+                    if hops > 0
+                        && matches!(
+                            name.as_str().to_ascii_lowercase().as_str(),
+                            "authorization" | "cookie" | "x-api-key"
+                        )
+                    {
+                        continue;
+                    }
+                    builder = builder.header(name, val);
+                }
+                if !body_bytes.is_empty() && (hops == 0 || matches!(method.as_str(), "POST" | "PUT" | "PATCH")) {
+                    builder = builder.body(body_bytes.clone());
+                }
+
+                let response = builder
+                    .send()
+                    .await
+                    .map_err(|e| Box::new(SanitizedHttpError(e.without_url().to_string())) as OAuthHttpClientError)?;
+
+                if response.status().is_redirection() && redirect_policy == OAuthHttpRedirectPolicy::Follow {
+                    if hops >= MAX_OAUTH_REDIRECT_HOPS {
+                        return Err(
+                            Box::new(SanitizedHttpError("Too many OAuth redirects".to_owned())) as OAuthHttpClientError
+                        );
+                    }
+                    let Some(location) = response.headers().get(http::header::LOCATION) else {
+                        return Err(
+                            Box::new(SanitizedHttpError("OAuth redirect missing Location header".to_owned()))
+                                as OAuthHttpClientError,
+                        );
+                    };
+                    let location_str = location.to_str().map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                    let next = current_url
+                        .join(location_str)
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                    current_url = ssrf::validate_outbound_url(next.as_str(), self.allow_private)
+                        .map_err(|e| Box::new(e) as OAuthHttpClientError)?;
+                    hops += 1;
+                    continue;
+                }
+
+                let mut resp_builder = oauth2::http::Response::builder()
+                    .status(response.status())
+                    .version(response.version());
+                for (name, value) in response.headers() {
+                    resp_builder = resp_builder.header(name, value);
+                }
+
+                let mut body = Vec::new();
+                let mut stream = response.bytes_stream();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.map_err(|e| {
+                        Box::new(SanitizedHttpError(e.without_url().to_string())) as OAuthHttpClientError
+                    })?;
+                    if chunk.len() > MAX_OAUTH_HTTP_RESPONSE_BYTES.saturating_sub(body.len()) {
+                        return Err(
+                            Box::new(SanitizedHttpError("OAuth HTTP response body too large".to_owned()))
+                                as OAuthHttpClientError,
+                        );
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+
+                return resp_builder.body(body).map_err(|e| Box::new(e) as OAuthHttpClientError);
+            }
+        })
+    }
+}
+
 struct PooledSession {
     config_hash: String,
     service: Arc<RunningService<RoleClient, ()>>,
     protocol_version: Option<String>,
+    secrets_to_scrub: Vec<String>,
     last_used: Instant,
 }
 
@@ -81,6 +351,7 @@ pub fn session_pool() -> &'static UpstreamSessionPool {
 impl UpstreamSessionPool {
     pub async fn evict_server(&self, mcp_server_id: u64) {
         let removed = self.sessions.write().await.remove(&mcp_server_id);
+        self.connect_locks.lock().await.remove(&mcp_server_id);
         drop(removed);
     }
 
@@ -91,8 +362,10 @@ impl UpstreamSessionPool {
             .await?;
 
         let mut sessions = self.sessions.write().await;
+        let mut locks = self.connect_locks.lock().await;
         for server in servers {
             sessions.remove(&server.id);
+            locks.remove(&server.id);
         }
         Ok(())
     }
@@ -114,12 +387,11 @@ impl UpstreamSessionPool {
     async fn get_or_connect(
         &self,
         server: &McpServer,
-    ) -> Result<(Arc<RunningService<RoleClient, ()>>, Option<String>), UpstreamMcpError> {
+    ) -> Result<(Arc<RunningService<RoleClient, ()>>, Option<String>, Vec<String>), UpstreamMcpError> {
         self.evict_idle().await;
 
         let resolved = resolve_connection(server).await?;
 
-        // Fast path: check existing session matching exact effective config hash.
         {
             let mut sessions = self.sessions.write().await;
             if let Some(entry) = sessions.get_mut(&server.id)
@@ -127,15 +399,17 @@ impl UpstreamSessionPool {
                 && !entry.service.is_closed()
             {
                 entry.last_used = Instant::now();
-                return Ok((entry.service.clone(), entry.protocol_version.clone()));
+                return Ok((
+                    entry.service.clone(),
+                    entry.protocol_version.clone(),
+                    entry.secrets_to_scrub.clone(),
+                ));
             }
         }
 
-        // Slow path: serialize connection establishment per server.
         let lock = self.server_connect_lock(server.id).await;
         let _guard = lock.lock().await;
 
-        // Re-check after acquiring per-server lock.
         {
             let mut sessions = self.sessions.write().await;
             if let Some(entry) = sessions.get_mut(&server.id)
@@ -143,12 +417,16 @@ impl UpstreamSessionPool {
                 && !entry.service.is_closed()
             {
                 entry.last_used = Instant::now();
-                return Ok((entry.service.clone(), entry.protocol_version.clone()));
+                return Ok((
+                    entry.service.clone(),
+                    entry.protocol_version.clone(),
+                    entry.secrets_to_scrub.clone(),
+                ));
             }
         }
 
         let timeout = Duration::from_millis(server.timeout_ms.clamp(1_000, 60_000) as u64);
-        let http_client = ssrf::build_safe_http_client(timeout, resolved.allow_private)?;
+        let http_client = SanitizedStreamableClient(ssrf::build_safe_http_client(timeout, resolved.allow_private)?);
 
         let mut transport_config = StreamableHttpClientTransportConfig::with_uri(resolved.effective_uri.clone());
         transport_config.allow_stateless = true;
@@ -176,16 +454,17 @@ impl UpstreamSessionPool {
                 config_hash: resolved.config_hash,
                 service: service.clone(),
                 protocol_version: protocol_version.clone(),
+                secrets_to_scrub: resolved.secrets_to_scrub.clone(),
                 last_used: Instant::now(),
             },
         );
 
-        Ok((service, protocol_version))
+        Ok((service, protocol_version, resolved.secrets_to_scrub))
     }
 
     pub async fn list_tools(&self, server: &McpServer) -> Result<ListedUpstreamTools, UpstreamMcpError> {
         let timeout = Duration::from_millis(server.timeout_ms.clamp(1_000, 60_000) as u64);
-        let (service, protocol_version) = self.get_or_connect(server).await?;
+        let (service, protocol_version, secrets) = self.get_or_connect(server).await?;
 
         let result = tokio::time::timeout(timeout, service.list_all_tools()).await;
         match result {
@@ -195,7 +474,7 @@ impl UpstreamSessionPool {
             }),
             Ok(Err(err)) => {
                 self.evict_server(server.id).await;
-                Err(classify_transport_error(err.to_string(), &[]))
+                Err(classify_transport_error(err.to_string(), &secrets))
             }
             Err(_) => {
                 self.evict_server(server.id).await;
@@ -211,7 +490,7 @@ impl UpstreamSessionPool {
         arguments: Option<JsonObject>,
     ) -> Result<CallToolResult, UpstreamMcpError> {
         let timeout = Duration::from_millis(server.timeout_ms.clamp(1_000, 60_000) as u64);
-        let (service, _) = self.get_or_connect(server).await?;
+        let (service, _, secrets) = self.get_or_connect(server).await?;
 
         let mut params = CallToolRequestParams::new(upstream_name.to_owned());
         params.arguments = arguments;
@@ -220,11 +499,14 @@ impl UpstreamSessionPool {
         match result {
             Ok(Ok(res)) => Ok(res),
             Ok(Err(err)) => {
-                let msg = err.to_string();
-                if msg.contains("Transport") || msg.contains("closed") || msg.contains("401") || msg.contains("403") {
+                let classified = classify_transport_error(err.to_string(), &secrets);
+                if classified.is_auth_required()
+                    || err.to_string().contains("Transport")
+                    || err.to_string().contains("closed")
+                {
                     self.evict_server(server.id).await;
                 }
-                Err(classify_transport_error(msg, &[]))
+                Err(classified)
             }
             Err(_) => {
                 self.evict_server(server.id).await;
@@ -256,7 +538,10 @@ async fn resolve_connection(server: &McpServer) -> Result<ResolvedConnection, Up
 
     for (raw_name, raw_val) in &server.auth_injection_config.extra_headers {
         let lower = raw_name.trim().to_ascii_lowercase();
-        if FORBIDDEN_CUSTOM_HEADERS.contains(&lower.as_str()) {
+        if FORBIDDEN_CUSTOM_HEADERS.contains(&lower.as_str())
+            || (lower == "authorization"
+                && matches!(server.auth_mode.as_str(), AUTH_MODE_BEARER_TOKEN | AUTH_MODE_OAUTH2))
+        {
             return Err(UpstreamMcpError::InvalidConfig(format!(
                 "Header `{raw_name}` is not allowed in extra_headers"
             )));
@@ -278,13 +563,13 @@ async fn resolve_connection(server: &McpServer) -> Result<ResolvedConnection, Up
     match server.auth_mode.as_str() {
         AUTH_MODE_NONE => {}
         AUTH_MODE_BEARER_TOKEN => {
-            let secret = extract_static_secret(credential.as_ref())?;
+            let secret = extract_static_secret(credential.as_ref(), &url)?;
             secrets_to_scrub.push(secret.clone());
             token_fingerprint = sha256_hex(secret.as_bytes());
             auth_header = Some(secret);
         }
         AUTH_MODE_CUSTOM_HEADER => {
-            let secret = extract_static_secret(credential.as_ref())?;
+            let secret = extract_static_secret(credential.as_ref(), &url)?;
             let header_raw = server
                 .auth_injection_config
                 .header_name
@@ -322,7 +607,7 @@ async fn resolve_connection(server: &McpServer) -> Result<ResolvedConnection, Up
             custom_headers.insert(name, value);
         }
         AUTH_MODE_QUERY_PARAM => {
-            let secret = extract_static_secret(credential.as_ref())?;
+            let secret = extract_static_secret(credential.as_ref(), &url)?;
             let param_name = server
                 .auth_injection_config
                 .query_param
@@ -384,13 +669,19 @@ async fn resolve_connection(server: &McpServer) -> Result<ResolvedConnection, Up
     })
 }
 
-fn extract_static_secret(credential: Option<&Credential>) -> Result<String, UpstreamMcpError> {
+fn extract_static_secret(credential: Option<&Credential>, target_url: &Url) -> Result<String, UpstreamMcpError> {
     let cred = credential
         .ok_or_else(|| UpstreamMcpError::AuthRequired("No credential is attached to this MCP server.".to_owned()))?;
     if cred.kind != CREDENTIAL_KIND_STATIC_SECRET {
         return Err(UpstreamMcpError::InvalidConfig(
             "This auth mode requires a static secret credential.".to_owned(),
         ));
+    }
+    if !cred.allowed_hosts.is_empty() && !url_matches_allowed_hosts(target_url, &cred.allowed_hosts) {
+        return Err(UpstreamMcpError::InvalidConfig(format!(
+            "Endpoint host does not match credential `{}` allowed_hosts.",
+            cred.name
+        )));
     }
     cred.secret_payload
         .static_secret_value()
@@ -404,7 +695,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn classify_transport_error(raw: String, secrets_to_scrub: &[String]) -> UpstreamMcpError {
+pub fn classify_transport_error(raw: String, secrets_to_scrub: &[String]) -> UpstreamMcpError {
     let mut sanitized = strip_url_query_params(&raw);
     for secret in secrets_to_scrub {
         if !secret.is_empty() {
@@ -413,10 +704,12 @@ fn classify_transport_error(raw: String, secrets_to_scrub: &[String]) -> Upstrea
     }
 
     let lower = sanitized.to_ascii_lowercase();
-    if lower.contains("authorization required")
-        || lower.contains("unauthorized")
-        || lower.contains("401")
+    if lower.contains("auth required")
+        || lower.contains("authorization required")
         || lower.contains("insufficient scope")
+        || lower.contains("unauthorized")
+        || lower.contains("http 401")
+        || lower.contains("status: 401")
     {
         UpstreamMcpError::AuthRequired(sanitized)
     } else {
@@ -430,7 +723,12 @@ pub fn strip_url_query_params(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let mut rest = message;
 
-    while let Some(pos) = rest.find("http://").or_else(|| rest.find("https://")) {
+    while let Some(pos) = match (rest.find("http://"), rest.find("https://")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    } {
         out.push_str(&rest[..pos]);
         let url_part = &rest[pos..];
         let end = url_part
@@ -450,34 +748,25 @@ pub fn strip_url_query_params(message: &str) -> String {
     out
 }
 
-/// Builds an `rmcp::transport::auth::AuthorizationManager` using its built-in SSRF-safe
-/// address filter and no-redirect token client (never calling `with_client(shared)`).
+/// Builds an `rmcp::transport::auth::AuthorizationManager` backed by our SSRF-safe,
+/// no-proxy `SafeOAuthHttpClient` (honoring `Stop` redirect policy on token exchanges).
 pub async fn build_authorization_manager(
     server: &McpServer,
     credential_id: u64,
     allow_private: bool,
 ) -> Result<AuthorizationManager, UpstreamMcpError> {
-    let mut manager = if allow_private {
-        AuthorizationManager::new_allowing_private_addresses(&server.endpoint_url)
-            .await
-            .map_err(|err| UpstreamMcpError::Transport(strip_url_query_params(&err.to_string())))?
-    } else {
-        AuthorizationManager::new(&server.endpoint_url)
-            .await
-            .map_err(|err| UpstreamMcpError::Transport(strip_url_query_params(&err.to_string())))?
-    };
+    let oauth_http = Arc::new(SafeOAuthHttpClient::new(allow_private)?);
+    let mut manager = AuthorizationManager::new_with_oauth_http_client(&server.endpoint_url, oauth_http)
+        .await
+        .map_err(|err| UpstreamMcpError::Transport(strip_url_query_params(&err.to_string())))?;
 
     manager.set_credential_store(DbCredentialStore::new(credential_id, server.user_id));
     manager.set_state_store(CacheStateStore::new());
 
-    if let Some(oauth_cfg) = &server.oauth_config {
-        apply_saved_oauth_config(&mut manager, oauth_cfg, server)?;
-    }
-
     Ok(manager)
 }
 
-fn apply_saved_oauth_config(
+pub fn apply_saved_oauth_config(
     manager: &mut AuthorizationManager,
     oauth_cfg: &OAuthServerConfig,
     server: &McpServer,
@@ -508,8 +797,13 @@ fn apply_saved_oauth_config(
     Ok(())
 }
 
+/// Canonical callback URL, normalized identically to the CIMD `redirect_uris` entry when
+/// `APP_URL` is public HTTPS.
 pub fn oauth_callback_url() -> String {
     let config = laravel::config();
+    if let Some(public_base) = ssrf::public_https_base_url(&config.app.url) {
+        return format!("{public_base}/mcp-servers/oauth/callback");
+    }
     let base = config.app.url.trim_end_matches('/');
     format!("{base}/mcp-servers/oauth/callback")
 }
@@ -521,7 +815,15 @@ async fn resolve_oauth_access_token(
 ) -> Result<String, UpstreamMcpError> {
     let mut manager = build_authorization_manager(server, credential.id, allow_private).await?;
 
-    // If metadata/client wasn't saved yet, initialize_from_store discovers metadata & configures client_id.
+    // Run metadata resolution so rmcp's `discovered_resource` matches what was sent on authorize.
+    if let Ok(resolution) = manager.resolve_metadata().await {
+        manager.set_metadata(resolution.metadata);
+    }
+
+    if let Some(oauth_cfg) = &server.oauth_config {
+        apply_saved_oauth_config(&mut manager, oauth_cfg, server)?;
+    }
+
     if server
         .oauth_config
         .as_ref()
@@ -628,7 +930,6 @@ impl CredentialStore for DbCredentialStore {
                     OAUTH_STATUS_DISCONNECTED
                 };
 
-                // Direct save without `WHERE updated_at = ?` so rotated refresh tokens are never discarded.
                 update!(cred {
                     secret_payload: CredentialPayload::oauth2(credentials),
                     oauth_status: Some(status),
@@ -667,9 +968,15 @@ impl CredentialStore for DbCredentialStore {
             .await
     }
 
-    async fn on_refresh_token_rejected(&self, _credentials: &StoredCredentials) -> Result<(), AuthError> {
+    async fn on_refresh_token_rejected(&self, rejected: &StoredCredentials) -> Result<(), AuthError> {
         let credential_id = self.credential_id;
         let user_id = self.user_id;
+        let rejected_refresh = rejected
+            .token_response
+            .as_ref()
+            .and_then(|r| r.refresh_token())
+            .map(|t| t.secret().to_owned());
+
         self.ctx
             .clone()
             .scope(async move {
@@ -678,11 +985,20 @@ impl CredentialStore for DbCredentialStore {
                         .await
                         .map_err(|err| AuthError::CredentialStoreError(err.to_string()))?
                 {
-                    update!(cred {
-                        oauth_status: Some(OAUTH_STATUS_EXPIRED),
-                    })
-                    .await
-                    .map_err(|err| AuthError::CredentialStoreError(err.to_string()))?;
+                    // Do not mark EXPIRED if a fresh callback already replaced the refresh token.
+                    let current_refresh = cred
+                        .secret_payload
+                        .stored_oauth()
+                        .and_then(|s| s.token_response.as_ref())
+                        .and_then(|r| r.refresh_token())
+                        .map(|t| t.secret().to_owned());
+                    if current_refresh == rejected_refresh {
+                        update!(cred {
+                            oauth_status: Some(OAUTH_STATUS_EXPIRED),
+                        })
+                        .await
+                        .map_err(|err| AuthError::CredentialStoreError(err.to_string()))?;
+                    }
                 }
                 Ok(())
             })
@@ -695,9 +1011,10 @@ impl CredentialStore for DbCredentialStore {
         self.ctx
             .clone()
             .scope(async move {
+                // Hold the lock longer than the 30s OAuth HTTP timeout so slow refreshes never overlap.
                 let lock =
-                    cache::lock(&key, 30.seconds()).map_err(|err| AuthError::CredentialStoreError(err.to_string()))?;
-                lock.block(15.seconds())
+                    cache::lock(&key, 90.seconds()).map_err(|err| AuthError::CredentialStoreError(err.to_string()))?;
+                lock.block(20.seconds())
                     .await
                     .map_err(|err| AuthError::CredentialStoreError(err.to_string()))?;
                 let owner = lock.owner().to_owned();

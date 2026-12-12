@@ -55,31 +55,16 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                                 </label>
                                 <Input
                                     id="email"
-                                    name="email"
                                     type="email"
-                                    defaultValue={profile.email}
-                                    required
+                                    value={profile.email}
+                                    readOnly
+                                    disabled
+                                    className="bg-zinc-50 text-zinc-500"
                                 />
-                                <FieldError message={errors.email} />
+                                <p className="mt-1 text-xs text-zinc-400">
+                                    Email addresses are managed by your identity provider.
+                                </p>
                             </div>
-
-                            {profile.has_password && (
-                                <div>
-                                    <label
-                                        htmlFor="profile-current-password"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Current password (required only when changing email)
-                                    </label>
-                                    <Input
-                                        id="profile-current-password"
-                                        name="current_password"
-                                        type="password"
-                                        autoComplete="current-password"
-                                    />
-                                    <FieldError message={errors.current_password} />
-                                </div>
-                            )}
 
                             <div>
                                 <Button type="submit" variant="primary" disabled={processing}>

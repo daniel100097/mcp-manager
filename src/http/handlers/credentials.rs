@@ -30,8 +30,10 @@ pub struct UpdateCredentialInput {
     #[validate(required, max_length(120))]
     pub name: String,
     #[serde(default)]
+    #[validate(max_length(8192))]
     pub secret_value: Option<String>,
     #[serde(default)]
+    #[validate(max_length(4096))]
     pub allowed_hosts: String,
 }
 

@@ -55,13 +55,16 @@ pub fn routes(route: &mut Router) {
         route.get("/mcp-servers/{mcp_server}", mcp_servers::show);
         route.patch("/mcp-servers/{mcp_server}", mcp_servers::update);
         route.delete("/mcp-servers/{mcp_server}", mcp_servers::destroy);
-        route.post("/mcp-servers/{mcp_server}/sync", mcp_server_syncs::store);
-        route.get("/mcp-servers/{mcp_server}/oauth/redirect", mcp_server_oauth::redirect);
+        route
+            .post("/mcp-servers/{mcp_server}/sync", mcp_server_syncs::store)
+            .middleware(Timeout::after(90.seconds()));
+        route.post("/mcp-servers/{mcp_server}/oauth/redirect", mcp_server_oauth::redirect);
 
         route.patch("/mcp-tools/{mcp_tool}", mcp_tools::update);
 
         route
             .post("/tool-executions", tool_executions::store)
+            .middleware(Throttle::per_minute(60).bucket("tool-executions"))
             .middleware(Timeout::after(90.seconds()));
 
         route.get("/settings/profile", settings::profile::show);

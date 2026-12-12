@@ -24,6 +24,9 @@ fn ssrf_blocks_ip_literals_and_private_ranges() {
         "https://[::ffff:169.254.169.254]/mcp",
         "https://[64:ff9b::10.0.0.1]/mcp",
         "https://[2002:0a00:0001::1]/mcp",
+        "https://[2002:0808:0808::1]/mcp",
+        "https://[fec0::1]/mcp",
+        "https://[::ffff:0:10.0.0.1]/mcp",
         "https://[fe80::1]/mcp",
         "https://[fc00::1]/mcp",
         "https://localhost/mcp",
@@ -48,11 +51,23 @@ fn ssrf_blocks_ip_literals_and_private_ranges() {
 
 #[test]
 fn query_param_secrets_are_stripped_from_error_messages() {
-    let raw =
-        "error sending request for url (https://upstream.example.com/mcp?api_key=super-secret-123): connection refused";
+    let raw = "error sending request for url (https://upstream.example.com/mcp?api_key=super-secret-123) and fallback http://other.test?k=abc: connection refused";
     let sanitized = strip_url_query_params(raw);
     assert!(!sanitized.contains("super-secret-123"));
+    assert!(!sanitized.contains("k=abc"));
     assert!(sanitized.contains("https://upstream.example.com/mcp?<redacted>"));
+    assert!(sanitized.contains("http://other.test?<redacted>"));
+}
+
+#[test]
+fn transport_error_classification_handles_rmcp_auth_required_and_ignores_port_8401() {
+    let auth_err =
+        app::services::upstream_mcp::classify_transport_error("Auth required: Bearer realm=\"mcp\"".to_owned(), &[]);
+    assert!(auth_err.is_auth_required());
+
+    let port_err =
+        app::services::upstream_mcp::classify_transport_error("tcp connect error to host:8401".to_owned(), &[]);
+    assert!(!port_err.is_auth_required());
 }
 
 #[test]

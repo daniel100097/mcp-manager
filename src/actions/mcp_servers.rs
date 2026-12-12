@@ -47,13 +47,12 @@ pub async fn sync_tools(mcp_server_id: u64) -> laravel::Result<SyncOutcome> {
         }
     };
 
-    let tool_count = listed.tools.len();
     let now = laravel::now();
     let user_id = server.user_id;
     let server_slug = server.slug.clone();
     let default_mode = server.default_new_tools_mode.clone();
 
-    db::transaction(async |_tx| {
+    let tx_result: laravel::Result<usize> = db::transaction(async |_tx| {
         let existing_server_tools = McpTool::query()
             .filter(McpTool::mcp_server_id.eq(server.id))
             .get()
@@ -72,8 +71,11 @@ pub async fn sync_tools(mcp_server_id: u64) -> laravel::Result<SyncOutcome> {
 
         for tool in listed.tools {
             let upstream_name = tool.name.to_string();
+            // Deduplicate if an upstream server returns duplicate tool names.
+            if !seen_upstream.insert(upstream_name.clone()) {
+                continue;
+            }
             let raw_definition = serde_json::to_value(&tool)?;
-            seen_upstream.insert(upstream_name.clone());
 
             if let Some(mut existing) = existing_by_upstream.remove(&upstream_name) {
                 update!(existing {
@@ -128,13 +130,30 @@ pub async fn sync_tools(mcp_server_id: u64) -> laravel::Result<SyncOutcome> {
         })
         .await?;
 
-        Ok(())
+        Ok(seen_upstream.len())
     })
-    .await?;
+    .await;
 
-    Ok(SyncOutcome {
-        status: SYNC_STATUS_OK,
-        tool_count,
-        error: None,
-    })
+    match tx_result {
+        Ok(tool_count) => Ok(SyncOutcome {
+            status: SYNC_STATUS_OK,
+            tool_count,
+            error: None,
+        }),
+        Err(err) => {
+            let message = format!("Failed to save synced tools: {err}");
+            if let Some(mut fresh_server) = McpServer::find(mcp_server_id).await? {
+                let _ = update!(fresh_server {
+                    sync_status: SYNC_STATUS_ERROR,
+                    last_sync_error: Some(&message),
+                })
+                .await;
+            }
+            Ok(SyncOutcome {
+                status: SYNC_STATUS_ERROR,
+                tool_count: 0,
+                error: Some(message),
+            })
+        }
+    }
 }

@@ -63,12 +63,10 @@ fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let [a, b, c, d, e, f, g, h] = ip.segments();
     let low = Ipv4Addr::from((u32::from(g) << 16) | u32::from(h));
     match [a, b, c, d, e, f] {
-        // IPv4-mapped (::ffff:0:0/96) and well-known NAT64 (64:ff9b::/96)
-        [0, 0, 0, 0, 0, 0xffff] | [0x64, 0xff9b, 0, 0, 0, 0] => Some(low),
+        // IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96), and well-known NAT64 (64:ff9b::/96)
+        [0, 0, 0, 0, 0, 0xffff] | [0, 0, 0, 0, 0xffff, 0] | [0x64, 0xff9b, 0, 0, 0, 0] => Some(low),
         // Deprecated IPv4-compatible (::/96 excluding :: and ::1)
         [0, 0, 0, 0, 0, 0] if !ip.is_loopback() && !ip.is_unspecified() => Some(low),
-        // 6to4 (2002::/16) embeds IPv4 in segments b and c
-        [0x2002, ..] => Some(Ipv4Addr::from((u32::from(b) << 16) | u32::from(c))),
         _ => None,
     }
 }
@@ -80,13 +78,23 @@ pub fn is_ipv6_blocked(ip: Ipv6Addr, allow_private: bool) -> bool {
 
     let segments = ip.segments();
     let is_link_local = (segments[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segments[0] & 0xffc0) == 0xfec0;
     let is_unique_local = (segments[0] & 0xfe00) == 0xfc00;
+    let is_6to4 = segments[0] == 0x2002;
     let is_teredo = segments[..2] == [0x2001, 0];
     let is_local_nat64 = segments[..3] == [0x64, 0xff9b, 1];
     let is_documentation = segments[..2] == [0x2001, 0x0db8];
 
-    // Always block unspecified, link-local, multicast, Teredo, local-use NAT64, documentation
-    if ip.is_unspecified() || is_link_local || ip.is_multicast() || is_teredo || is_local_nat64 || is_documentation {
+    // Always block unspecified, link-local, site-local, 6to4, multicast, Teredo, local-use NAT64, documentation
+    if ip.is_unspecified()
+        || is_link_local
+        || is_site_local
+        || is_6to4
+        || ip.is_multicast()
+        || is_teredo
+        || is_local_nat64
+        || is_documentation
+    {
         return true;
     }
 

@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
+use http::{HeaderName, HeaderValue};
+use laravel::crypt::Encrypted;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{Sometimes, invalid};
 use serde_json::json;
 
 use crate::config::services::PlatformConfig;
@@ -13,9 +15,10 @@ use crate::models::{
     AUTH_MODE_BEARER_TOKEN, AUTH_MODE_CUSTOM_HEADER, AUTH_MODE_NONE, AUTH_MODE_OAUTH2, AUTH_MODE_QUERY_PARAM,
     AuthInjectionConfig, CREDENTIAL_KIND_OAUTH2, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload,
     HostAllowlist, McpServer, McpServerPolicy, McpTool, NEW_TOOLS_ENABLE_ALL, OAUTH_STATUS_DISCONNECTED,
-    SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_PENDING, User, is_valid_auth_mode, is_valid_new_tools_mode,
-    normalize_server_slug, slugify_credential,
+    OAuthServerConfig, SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_PENDING, User, is_valid_auth_mode,
+    is_valid_new_tools_mode, normalize_server_slug, slugify_credential,
 };
+use crate::services::upstream_mcp::FORBIDDEN_CUSTOM_HEADERS;
 use crate::services::{ssrf, upstream_mcp};
 
 #[laravel::input]
@@ -24,6 +27,7 @@ pub struct StoreMcpServerInput {
     #[validate(required, max_length(120))]
     pub name: String,
     #[serde(default)]
+    #[validate(max_length(64))]
     pub slug: Option<String>,
     #[validate(required, max_length(1024))]
     pub endpoint_url: String,
@@ -32,13 +36,23 @@ pub struct StoreMcpServerInput {
     #[serde(default)]
     pub credential_id: Option<u64>,
     #[serde(default)]
+    #[validate(max_length(128))]
     pub header_name: Option<String>,
     #[serde(default)]
+    #[validate(max_length(64))]
     pub scheme: Option<String>,
     #[serde(default)]
+    #[validate(max_length(128))]
     pub query_param: Option<String>,
     #[serde(default)]
+    #[validate(max_length(8192))]
     pub extra_headers_json: Option<String>,
+    #[serde(default)]
+    #[validate(max_length(256))]
+    pub oauth_client_id: Option<String>,
+    #[serde(default)]
+    #[validate(max_length(1024))]
+    pub oauth_client_secret: Option<String>,
     #[serde(default)]
     pub default_new_tools_mode: Option<String>,
     #[serde(default)]
@@ -49,21 +63,27 @@ pub struct StoreMcpServerInput {
 #[validate(authenticated)]
 pub struct UpdateMcpServerInput {
     #[serde(default)]
+    #[validate(max_length(120))]
     pub name: Option<String>,
     #[serde(default)]
+    #[validate(max_length(1024))]
     pub endpoint_url: Option<String>,
     #[serde(default)]
     pub auth_mode: Option<String>,
     #[serde(default)]
     pub credential_id: Option<u64>,
-    #[serde(default)]
-    pub header_name: Option<String>,
-    #[serde(default)]
-    pub scheme: Option<String>,
-    #[serde(default)]
-    pub query_param: Option<String>,
-    #[serde(default)]
-    pub extra_headers_json: Option<String>,
+    #[validate(max_length(128))]
+    pub header_name: Sometimes<Option<String>>,
+    #[validate(max_length(64))]
+    pub scheme: Sometimes<Option<String>>,
+    #[validate(max_length(128))]
+    pub query_param: Sometimes<Option<String>>,
+    #[validate(max_length(8192))]
+    pub extra_headers_json: Sometimes<Option<String>>,
+    #[validate(max_length(256))]
+    pub oauth_client_id: Sometimes<Option<String>>,
+    #[validate(max_length(1024))]
+    pub oauth_client_secret: Sometimes<Option<String>>,
     #[serde(default)]
     pub is_enabled: Option<bool>,
     #[serde(default)]
@@ -168,16 +188,46 @@ pub async fn store(
         Err(msg) => invalid!(slug => msg),
     };
 
-    let auth_injection = build_auth_injection_config(
+    let extra_headers = parse_and_validate_extra_headers(input.extra_headers_json.as_deref(), &input.auth_mode)?;
+    let auth_injection = build_and_validate_auth_injection_config(
         &input.auth_mode,
         input.header_name.as_deref(),
         input.scheme.as_deref(),
         input.query_param.as_deref(),
-        input.extra_headers_json.as_deref(),
+        extra_headers,
     )?;
 
     let validated_static_cred_id =
         validate_static_credential_if_needed(user.id, &input.auth_mode, input.credential_id).await?;
+
+    let initial_oauth_config = if input.auth_mode == AUTH_MODE_OAUTH2 {
+        input
+            .oauth_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|cid| OAuthServerConfig {
+                client_id: Some(cid.to_owned()),
+                ..Default::default()
+            })
+    } else {
+        None
+    };
+
+    let initial_oauth_secret = if input.auth_mode == AUTH_MODE_OAUTH2 {
+        input
+            .oauth_client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+
+    if initial_oauth_secret.is_some() && initial_oauth_config.is_none() {
+        invalid!(oauth_client_id => "Provide a pre-registered OAuth client ID when setting a client secret.");
+    }
 
     let initial_sync_status = if input.auth_mode == AUTH_MODE_OAUTH2 {
         SYNC_STATUS_AUTH_REQUIRED
@@ -201,6 +251,8 @@ pub async fn store(
             auth_mode: &input.auth_mode,
             credential_id: credential_id,
             auth_injection_config: auth_injection,
+            oauth_config: initial_oauth_config,
+            oauth_client_secret: initial_oauth_secret,
             default_new_tools_mode: new_tools_mode,
             sync_status: initial_sync_status,
             timeout_ms: timeout_ms,
@@ -278,6 +330,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mcp_server: McpServe
         .collect();
 
     let app_has_public_https = ssrf::public_https_base_url(&laravel::config().app.url).is_some();
+    let has_oauth_client_secret = mcp_server.oauth_client_secret.is_some();
 
     Ok(inertia::render(
         "McpServers/Show",
@@ -287,6 +340,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mcp_server: McpServe
             "credentials" => static_credentials,
             "attached_credential" => attached_credential,
             app_has_public_https,
+            has_oauth_client_secret,
         },
     ))
 }
@@ -319,6 +373,8 @@ pub async fn update(
         mcp_server.endpoint_url.clone()
     };
 
+    let endpoint_changed = endpoint_url != mcp_server.endpoint_url;
+
     let auth_mode = input.auth_mode.as_deref().unwrap_or(&mcp_server.auth_mode).to_owned();
     if !is_valid_auth_mode(&auth_mode) {
         invalid!(auth_mode => "Invalid authentication mode.");
@@ -339,40 +395,50 @@ pub async fn update(
         invalid!(timeout_ms => "Timeout must be between 1,000 and 60,000 milliseconds.");
     }
 
-    // Only rebuild auth_injection_config when auth/config fields are submitted (not on quick enable toggle).
+    // Resolve optional clearable fields with Sometimes so omitted fields preserve existing values
+    // while explicitly submitted empty fields clear them (M1 & M2).
+    let resolved_header_name = match &input.header_name {
+        Sometimes::Present(val) => val.as_deref(),
+        Sometimes::Missing => mcp_server.auth_injection_config.header_name.as_deref(),
+    };
+    let resolved_scheme = match &input.scheme {
+        Sometimes::Present(val) => val.as_deref(),
+        Sometimes::Missing => mcp_server.auth_injection_config.scheme.as_deref(),
+    };
+    let resolved_query_param = match &input.query_param {
+        Sometimes::Present(val) => val.as_deref(),
+        Sometimes::Missing => mcp_server.auth_injection_config.query_param.as_deref(),
+    };
+    let resolved_extra_headers = match &input.extra_headers_json {
+        Sometimes::Present(val) => parse_and_validate_extra_headers(val.as_deref(), &auth_mode)?,
+        Sometimes::Missing => {
+            validate_extra_headers_map(&mcp_server.auth_injection_config.extra_headers, &auth_mode)?;
+            mcp_server.auth_injection_config.extra_headers.clone()
+        }
+    };
+
     let auth_fields_submitted = input.auth_mode.is_some()
-        || input.header_name.is_some()
-        || input.scheme.is_some()
-        || input.query_param.is_some()
-        || input.extra_headers_json.is_some();
+        || matches!(input.header_name, Sometimes::Present(_))
+        || matches!(input.scheme, Sometimes::Present(_))
+        || matches!(input.query_param, Sometimes::Present(_))
+        || matches!(input.extra_headers_json, Sometimes::Present(_));
 
     let auth_injection = if auth_fields_submitted {
-        build_auth_injection_config(
+        build_and_validate_auth_injection_config(
             &auth_mode,
-            input
-                .header_name
-                .as_deref()
-                .or(mcp_server.auth_injection_config.header_name.as_deref()),
-            input
-                .scheme
-                .as_deref()
-                .or(mcp_server.auth_injection_config.scheme.as_deref()),
-            input
-                .query_param
-                .as_deref()
-                .or(mcp_server.auth_injection_config.query_param.as_deref()),
-            input.extra_headers_json.as_deref(),
+            resolved_header_name,
+            resolved_scheme,
+            resolved_query_param,
+            resolved_extra_headers,
         )?
     } else {
         mcp_server.auth_injection_config.clone()
     };
 
-    let previous_oauth_cred_to_delete: Option<u64> =
-        if mcp_server.auth_mode == AUTH_MODE_OAUTH2 && auth_mode != AUTH_MODE_OAUTH2 {
-            mcp_server.credential_id
-        } else {
-            None
-        };
+    let leaving_oauth = mcp_server.auth_mode == AUTH_MODE_OAUTH2 && auth_mode != AUTH_MODE_OAUTH2;
+    let reset_oauth_state = leaving_oauth || (auth_mode == AUTH_MODE_OAUTH2 && endpoint_changed);
+
+    let previous_oauth_cred_to_delete: Option<u64> = if leaving_oauth { mcp_server.credential_id } else { None };
 
     let new_credential_id = if auth_mode == AUTH_MODE_OAUTH2 {
         if mcp_server.auth_mode == AUTH_MODE_OAUTH2 && mcp_server.credential_id.is_some() {
@@ -388,6 +454,44 @@ pub async fn update(
         mcp_server.credential_id
     };
 
+    // Determine updated OAuth config & client secret (M3 & M5).
+    let mut new_oauth_config = if reset_oauth_state {
+        None
+    } else {
+        mcp_server.oauth_config.clone()
+    };
+    let mut new_oauth_client_secret: Option<Option<String>> = if reset_oauth_state { Some(None) } else { None };
+
+    if auth_mode == AUTH_MODE_OAUTH2 {
+        if let Sometimes::Present(cid_opt) = &input.oauth_client_id {
+            let trimmed = cid_opt.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            match trimmed {
+                Some(cid) => {
+                    let mut cfg = new_oauth_config.unwrap_or_default();
+                    cfg.client_id = Some(cid.to_owned());
+                    new_oauth_config = Some(cfg);
+                }
+                None => {
+                    if let Some(cfg) = &mut new_oauth_config {
+                        cfg.client_id = None;
+                    }
+                }
+            }
+        }
+        if let Sometimes::Present(Some(secret)) = &input.oauth_client_secret {
+            let trimmed = secret.trim();
+            if !trimmed.is_empty() {
+                new_oauth_client_secret = Some(Some(trimmed.to_owned()));
+            }
+        }
+    }
+
+    let next_sync_status = if reset_oauth_state && auth_mode == AUTH_MODE_OAUTH2 {
+        SYNC_STATUS_AUTH_REQUIRED.to_owned()
+    } else {
+        mcp_server.sync_status.clone()
+    };
+
     let server_id = mcp_server.id;
     db::transaction(async |_tx| {
         update!(mcp_server {
@@ -396,11 +500,30 @@ pub async fn update(
             auth_mode: &auth_mode,
             credential_id: new_credential_id,
             auth_injection_config: auth_injection,
+            oauth_config: new_oauth_config,
             is_enabled: is_enabled,
             default_new_tools_mode: &default_new_tools_mode,
+            sync_status: &next_sync_status,
             timeout_ms: timeout_ms,
         })
         .await?;
+
+        if let Some(secret_change) = new_oauth_client_secret {
+            match secret_change {
+                Some(secret) => {
+                    update!(mcp_server {
+                        oauth_client_secret: secret,
+                    })
+                    .await?;
+                }
+                None => {
+                    update!(mcp_server {
+                        oauth_client_secret: None::<Encrypted<String>>,
+                    })
+                    .await?;
+                }
+            }
+        }
 
         if let Some(old_oauth_id) = previous_oauth_cred_to_delete {
             Credential::query()
@@ -411,6 +534,21 @@ pub async fn update(
                 )
                 .delete()
                 .await?;
+        } else if reset_oauth_state
+            && let Some(cred_id) = new_credential_id
+            && let Some(mut cred) = Credential::first_where(
+                Credential::id.eq(cred_id)
+                    & Credential::user_id.eq(user.id)
+                    & Credential::kind.eq(CREDENTIAL_KIND_OAUTH2),
+            )
+            .await?
+        {
+            update!(cred {
+                secret_payload: CredentialPayload::oauth2_empty(),
+                oauth_status: Some(OAUTH_STATUS_DISCONNECTED),
+                oauth_expires_at: None::<laravel::time::Timestamp>,
+            })
+            .await?;
         }
 
         Ok(())
@@ -501,12 +639,49 @@ async fn validate_static_credential_if_needed(
     }
 }
 
-fn build_auth_injection_config(
+fn parse_and_validate_extra_headers(
+    extra_headers_json: Option<&str>,
+    auth_mode: &str,
+) -> laravel::Result<BTreeMap<String, String>> {
+    let Some(raw) = extra_headers_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(BTreeMap::new());
+    };
+
+    let map: BTreeMap<String, String> = match serde_json::from_str(raw) {
+        Ok(m) => m,
+        Err(_) => {
+            invalid!(extra_headers_json => "Extra headers must be a JSON object mapping header names to strings.");
+        }
+    };
+
+    validate_extra_headers_map(&map, auth_mode)?;
+    Ok(map)
+}
+
+fn validate_extra_headers_map(map: &BTreeMap<String, String>, auth_mode: &str) -> laravel::Result<()> {
+    for (raw_name, raw_val) in map {
+        let lower = raw_name.trim().to_ascii_lowercase();
+        if FORBIDDEN_CUSTOM_HEADERS.contains(&lower.as_str())
+            || (lower == "authorization" && matches!(auth_mode, AUTH_MODE_BEARER_TOKEN | AUTH_MODE_OAUTH2))
+        {
+            invalid!(extra_headers_json => format!("Header `{raw_name}` is reserved and cannot be set in extra headers."));
+        }
+        if HeaderName::from_bytes(lower.as_bytes()).is_err() {
+            invalid!(extra_headers_json => format!("Invalid HTTP header name `{raw_name}`."));
+        }
+        if HeaderValue::from_str(raw_val).is_err() {
+            invalid!(extra_headers_json => format!("Invalid HTTP header value for `{raw_name}`."));
+        }
+    }
+    Ok(())
+}
+
+fn build_and_validate_auth_injection_config(
     auth_mode: &str,
     header_name: Option<&str>,
     scheme: Option<&str>,
     query_param: Option<&str>,
-    extra_headers_json: Option<&str>,
+    extra_headers: BTreeMap<String, String>,
 ) -> laravel::Result<AuthInjectionConfig> {
     let header_name = header_name
         .map(str::trim)
@@ -518,24 +693,26 @@ fn build_auth_injection_config(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    if auth_mode == AUTH_MODE_CUSTOM_HEADER && header_name.is_none() {
-        invalid!(header_name => "Header name is required for custom header authentication.");
+    if auth_mode == AUTH_MODE_CUSTOM_HEADER {
+        let Some(ref h) = header_name else {
+            invalid!(header_name => "Header name is required for custom header authentication.");
+        };
+        let lower = h.to_ascii_lowercase();
+        if FORBIDDEN_CUSTOM_HEADERS.contains(&lower.as_str()) {
+            invalid!(header_name => format!("Header `{h}` is reserved and cannot be used."));
+        }
+        if HeaderName::from_bytes(lower.as_bytes()).is_err() {
+            invalid!(header_name => format!("Invalid HTTP header name `{h}`."));
+        }
+        if let Some(ref s) = scheme
+            && HeaderValue::from_str(s).is_err()
+        {
+            invalid!(scheme => "Scheme contains invalid HTTP header characters.");
+        }
     }
+
     if auth_mode == AUTH_MODE_QUERY_PARAM && query_param.is_none() {
         invalid!(query_param => "Query parameter name is required for query parameter authentication.");
-    }
-
-    let extra_headers: BTreeMap<String, String> = match extra_headers_json.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => serde_json::from_str(raw)
-            .map_err(|_| ())
-            .unwrap_or_else(|_| BTreeMap::new()),
-        None => BTreeMap::new(),
-    };
-
-    if let Some(raw) = extra_headers_json.map(str::trim).filter(|s| !s.is_empty())
-        && serde_json::from_str::<BTreeMap<String, String>>(raw).is_err()
-    {
-        invalid!(extra_headers_json => "Extra headers must be a JSON object mapping header names to strings.");
     }
 
     Ok(AuthInjectionConfig {

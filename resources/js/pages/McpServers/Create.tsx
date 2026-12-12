@@ -218,11 +218,43 @@ export default function McpServersCreate({ credentials }: Props) {
                             )}
 
                             {authMode === 'oauth2' && (
-                                <div className="rounded-xl bg-blue-50/70 px-4 py-3 text-xs text-blue-900 sm:col-span-2">
-                                    A dedicated 1:1 OAuth 2.1 credential will be created for this
-                                    server. After saving, click <strong>Connect OAuth</strong> on
-                                    the server page to authorize it.
-                                </div>
+                                <>
+                                    <div className="rounded-xl bg-blue-50/70 px-4 py-3 text-xs text-blue-900 sm:col-span-2">
+                                        A dedicated 1:1 OAuth 2.1 credential will be created for this
+                                        server. Leave client ID/secret blank for automatic CIMD or
+                                        Dynamic Client Registration, or fill them in for a
+                                        pre-registered OAuth app.
+                                    </div>
+                                    <div>
+                                        <label
+                                            htmlFor="oauth_client_id"
+                                            className="mb-1.5 block text-[13px] font-medium text-zinc-800"
+                                        >
+                                            Pre-registered Client ID (optional)
+                                        </label>
+                                        <Input
+                                            id="oauth_client_id"
+                                            name="oauth_client_id"
+                                            placeholder="Optional"
+                                        />
+                                        <FieldError message={errors.oauth_client_id} />
+                                    </div>
+                                    <div>
+                                        <label
+                                            htmlFor="oauth_client_secret"
+                                            className="mb-1.5 block text-[13px] font-medium text-zinc-800"
+                                        >
+                                            Pre-registered Client Secret (optional)
+                                        </label>
+                                        <Input
+                                            id="oauth_client_secret"
+                                            name="oauth_client_secret"
+                                            type="password"
+                                            placeholder="Optional"
+                                        />
+                                        <FieldError message={errors.oauth_client_secret} />
+                                    </div>
+                                </>
                             )}
 
                             <div>

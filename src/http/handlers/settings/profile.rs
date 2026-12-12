@@ -6,7 +6,6 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::config::services::PlatformConfig;
 use crate::models::{User, UserIdentity};
 use crate::social;
 
@@ -15,10 +14,6 @@ use crate::social;
 pub struct UpdateProfileInput {
     #[validate(required, max_length(255))]
     pub name: String,
-    #[transform(lowercase)]
-    #[validate(required, email)]
-    pub email: String,
-    pub current_password: Option<Password>,
 }
 
 #[laravel::input]
@@ -57,41 +52,7 @@ pub async fn update(
     Authenticated(mut user): Authenticated<User>,
     Valid(input): Valid<UpdateProfileInput>,
 ) -> laravel::Result<Redirect> {
-    if input.email != user.email {
-        if let Some(existing_hash) = &user.password {
-            let Some(current) = &input.current_password else {
-                invalid!(current_password => "Enter your current password to change your email address.");
-            };
-
-            if !hash::check(current, existing_hash).await {
-                invalid!(current_password => "Your current password is incorrect.");
-            }
-        }
-
-        let config = laravel::config();
-        let platform = config.section::<PlatformConfig>();
-        if !platform.is_email_domain_allowed(&input.email) {
-            invalid!(email => "This email domain is not allowed.");
-        }
-
-        let taken = User::query()
-            .filter(User::email.eq(&input.email) & User::id.ne(user.id))
-            .exists()
-            .await?;
-
-        if taken {
-            invalid!(email => "This email address is already taken.");
-        }
-
-        update!(user {
-            name: &input.name,
-            email: &input.email,
-            email_verified_at: None::<laravel::time::Timestamp>,
-        })
-        .await?;
-    } else {
-        update!(user { name: &input.name }).await?;
-    }
+    update!(user { name: &input.name }).await?;
 
     inertia::flash("toast", "Profile updated.")?;
 

@@ -1,4 +1,4 @@
-use app::models::{Machine, MachineToken, User, UserIdentity, generate_machine_token};
+use app::models::{User, UserIdentity};
 use laravel::auth::social::{self, Provider};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -97,57 +97,26 @@ async fn sso_respects_allowed_domains(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn sso_claim_of_unverified_account_wipes_planted_identities_and_tokens(app: Application) -> laravel::Result<()> {
-    let attacker_pre_reg = User::factory()
+async fn sso_refuses_to_auto_claim_unverified_account(app: Application) -> laravel::Result<()> {
+    let unverified = User::factory()
         .unverified()
-        .state(|u, _| u.email("victim-c1@example.com").password("attacker-pass"))
+        .state(|u, _| u.email("victim-h1@example.com").password("attacker-pass"))
         .create()
         .await?;
-
-    let planted_identity = create!(UserIdentity {
-        user_id: attacker_pre_reg.id,
-        provider: "github",
-        provider_subject: "attacker-gh-sub",
-        provider_email: Some("attacker@evil.test"),
-    })
-    .await?;
-
-    let machine = Machine::factory()
-        .for_(Machine::user, &attacker_pre_reg)
-        .create()
-        .await?;
-    let generated = generate_machine_token();
-    let planted_token = create!(MachineToken {
-        user_id: attacker_pre_reg.id,
-        machine_id: machine.id,
-        name: "Planted token",
-        token_prefix: generated.prefix,
-        token_hash: generated.hash,
-    })
-    .await?;
 
     let _social = social::fake().with(
         Provider::GOOGLE,
         social::User::fake("victim-google-sub")
             .name("Real Owner")
-            .verified_email("victim-c1@example.com"),
+            .verified_email("victim-h1@example.com"),
     );
 
-    app.get("/auth/google/callback").await.assert_redirect_to("/");
+    app.get("/auth/google/callback").await.assert_redirect_to("/login");
 
-    let reloaded_user = User::find_or_fail(attacker_pre_reg.id).await?;
-    assert!(reloaded_user.password.is_none());
-    assert!(reloaded_user.email_verified_at.is_some());
-
-    app.assert_model_missing(&planted_identity).await;
-
-    let reloaded_token = MachineToken::find_or_fail(planted_token.id).await?;
-    assert!(reloaded_token.revoked_at.is_some());
-
-    app.assert_database_has(
+    app.assert_database_missing(
         "user_identities",
         json!({
-            "user_id": attacker_pre_reg.id,
+            "user_id": unverified.id,
             "provider": "google",
             "provider_subject": "victim-google-sub",
         }),
@@ -179,27 +148,19 @@ async fn cannot_unlink_last_login_method_without_password(app: Application) -> l
 }
 
 #[laravel::test]
-async fn changing_email_requires_current_password(app: Application) -> laravel::Result<()> {
+async fn profile_update_updates_name_and_keeps_email_immutable(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
+    let original_email = user.email.clone();
 
     app.patch("/settings/profile")
         .acting_as(&user)
-        .form([("name", "Updated Name"), ("email", "new-email@example.com")])
-        .await
-        .assert_invalid(&["current_password"]);
-
-    app.patch("/settings/profile")
-        .acting_as(&user)
-        .form([
-            ("name", "Updated Name"),
-            ("email", "new-email@example.com"),
-            ("current_password", "password"),
-        ])
+        .form([("name", "Updated Name"), ("email", "attempted-change@example.com")])
         .await
         .assert_redirect();
 
     let updated = User::find_or_fail(user.id).await?;
-    assert_eq!(updated.email, "new-email@example.com");
+    assert_eq!(updated.name, "Updated Name");
+    assert_eq!(updated.email, original_email);
 
     Ok(())
 }

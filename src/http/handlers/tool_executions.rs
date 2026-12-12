@@ -44,6 +44,9 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
                         ToolExecutionError::InvalidJson(_)
                         | ToolExecutionError::ArgumentsMustBeObject
                         | ToolExecutionError::SchemaValidation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                        ToolExecutionError::ToolRemovedUpstream | ToolExecutionError::ServerDisabled => {
+                            StatusCode::CONFLICT
+                        }
                         ToolExecutionError::ServerNotFound => StatusCode::NOT_FOUND,
                         ToolExecutionError::Upstream(up) if up.is_auth_required() => StatusCode::UNAUTHORIZED,
                         ToolExecutionError::Upstream(_) => StatusCode::BAD_GATEWAY,

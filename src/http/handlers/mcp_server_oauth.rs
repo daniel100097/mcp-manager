@@ -2,7 +2,7 @@ use laravel::cache;
 use laravel::inertia;
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use rmcp::transport::auth::{AuthorizationMetadata, AuthorizationRequest, AuthorizationSession};
+use rmcp::transport::auth::{AuthorizationMetadata, OAuthClientConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::Url;
@@ -24,7 +24,6 @@ struct PendingOAuthFlow {
     credential_id: u64,
     metadata: AuthorizationMetadata,
     client_id: String,
-    client_secret: Option<String>,
     scopes: Vec<String>,
     use_client_metadata_doc: bool,
 }
@@ -42,12 +41,12 @@ pub async fn redirect(
     Authenticated(user): Authenticated<User>,
     mut mcp_server: McpServer,
     session: Session,
-) -> laravel::Result<Redirect> {
+) -> laravel::Result<Response> {
     user.authorize(McpServerPolicy::update, &mcp_server).await?;
 
     if mcp_server.auth_mode != AUTH_MODE_OAUTH2 {
         inertia::flash("toast", "Switch this MCP server to OAuth 2.1 authentication first.")?;
-        return Ok(Redirect::to(format!("/mcp-servers/{}", mcp_server.id)));
+        return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
     }
 
     let allow_private = laravel::config()
@@ -56,7 +55,7 @@ pub async fn redirect(
 
     if let Err(err) = ssrf::validate_outbound_url(&mcp_server.endpoint_url, allow_private) {
         inertia::flash("toast", format!("Invalid endpoint URL: {err}"))?;
-        return Ok(Redirect::to(format!("/mcp-servers/{}", mcp_server.id)));
+        return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
     }
 
     let credential_id = match mcp_server.credential_id {
@@ -84,7 +83,7 @@ pub async fn redirect(
         Ok(m) => m,
         Err(err) => {
             inertia::flash("toast", format!("OAuth initialization failed: {err}"))?;
-            return Ok(Redirect::to(format!("/mcp-servers/{}", mcp_server.id)));
+            return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
         }
     };
 
@@ -98,7 +97,7 @@ pub async fn redirect(
                     upstream_mcp::strip_url_query_params(&err.to_string())
                 ),
             )?;
-            return Ok(Redirect::to(format!("/mcp-servers/{}", mcp_server.id)));
+            return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
         }
     };
 
@@ -106,62 +105,103 @@ pub async fn redirect(
     manager.set_metadata(resolution.metadata);
 
     let callback_url = upstream_mcp::oauth_callback_url();
-    let mut auth_request = AuthorizationRequest::new(&callback_url)
-        .with_client_name("mcp-manager")
-        .with_application_type("web");
+    let scopes = match &mcp_server.oauth_config {
+        Some(cfg) if !cfg.scopes.is_empty() => cfg.scopes.clone(),
+        _ => manager.select_initial_scopes(&[]).await,
+    };
+    let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
 
+    let supports_cimd = discovered_metadata
+        .additional_fields
+        .get("client_id_metadata_document_supported")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    // Client registration priority per MCP spec:
+    // 1. Pre-registered client_id (+ optional encrypted client_secret)
+    // 2. Client ID Metadata Document (only when AS advertises support AND APP_URL is public HTTPS)
+    // 3. Dynamic Client Registration with application_type = "web" (persisting any returned client_secret encrypted!)
     let mut use_client_metadata_doc = false;
-    if let Some(existing) = &mcp_server.oauth_config
+    let client_config = if let Some(existing) = &mcp_server.oauth_config
         && let Some(client_id) = existing.client_id.as_deref().filter(|s| !s.is_empty())
     {
-        auth_request = auth_request.with_preregistered_client(client_id);
+        let mut cfg = OAuthClientConfig::new(client_id, &callback_url).with_application_type("web");
+        cfg.scopes = scopes.clone();
         if let Some(secret) = &mcp_server.oauth_client_secret {
-            auth_request = auth_request.with_client_secret(secret.as_str());
+            cfg = cfg.with_client_secret(secret.as_str().to_owned());
         }
-        if !existing.scopes.is_empty() {
-            auth_request = auth_request.with_scopes(existing.scopes.clone());
+        if let Err(err) = manager.configure_client(cfg.clone()) {
+            inertia::flash("toast", format!("OAuth client configuration failed: {err}"))?;
+            return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
         }
-    } else if let Some(public_base) = ssrf::public_https_base_url(&laravel::config().app.url) {
-        let cimd_url = format!("{public_base}/.well-known/mcp-client-metadata.json");
-        auth_request = auth_request.with_client_metadata_url(cimd_url);
+        cfg
+    } else if supports_cimd && let Some(public_base) = ssrf::public_https_base_url(&laravel::config().app.url) {
         use_client_metadata_doc = true;
-    }
+        let cimd_url = format!("{public_base}/.well-known/mcp-client-metadata.json");
+        let mut cfg = OAuthClientConfig::new(cimd_url, &callback_url).with_application_type("web");
+        cfg.scopes = scopes.clone();
+        if let Err(err) = manager.configure_client(cfg.clone()) {
+            inertia::flash("toast", format!("OAuth client configuration failed: {err}"))?;
+            return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
+        }
+        cfg
+    } else {
+        // Ensure DCR uses application_type = "web" (default in rmcp is "native").
+        let mut init_cfg = OAuthClientConfig::new("pending", &callback_url).with_application_type("web");
+        init_cfg.scopes = scopes.clone();
+        let _ = manager.configure_client(init_cfg);
 
-    let oauth_session = match AuthorizationSession::new(manager, auth_request).await {
-        Ok(s) => s,
-        Err((_, err)) => {
-            inertia::flash(
-                "toast",
-                format!(
-                    "OAuth client registration failed: {}",
-                    upstream_mcp::strip_url_query_params(&err.to_string())
-                ),
-            )?;
-            return Ok(Redirect::to(format!("/mcp-servers/{}", mcp_server.id)));
+        match manager.register_client("mcp-manager", &callback_url, &scope_refs).await {
+            Ok(cfg) => {
+                // Persist any confidential DCR client_secret encrypted on mcp_server (never in plaintext cache).
+                if let Some(dcr_secret) = cfg.client_secret.as_deref().filter(|s| !s.is_empty()) {
+                    update!(mcp_server {
+                        oauth_client_secret: dcr_secret,
+                    })
+                    .await?;
+                }
+                cfg
+            }
+            Err(err) => {
+                inertia::flash(
+                    "toast",
+                    format!(
+                        "OAuth dynamic client registration failed: {}",
+                        upstream_mcp::strip_url_query_params(&err.to_string())
+                    ),
+                )?;
+                return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
+            }
         }
     };
 
-    let parsed_auth_url = Url::parse(&oauth_session.auth_url)
+    let auth_url = match manager.get_authorization_url(&scope_refs).await {
+        Ok(url) => url,
+        Err(err) => {
+            inertia::flash(
+                "toast",
+                format!(
+                    "OAuth authorization URL failed: {}",
+                    upstream_mcp::strip_url_query_params(&err.to_string())
+                ),
+            )?;
+            return Ok(Response::new(Redirect::to(format!("/mcp-servers/{}", mcp_server.id))));
+        }
+    };
+
+    let parsed_auth_url = Url::parse(&auth_url)
         .map_err(|err| laravel::Error::msg(format!("Invalid authorization URL generated: {err}")))?;
     let state = parsed_auth_url
         .query_pairs()
         .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
         .ok_or_else(|| laravel::Error::msg("Generated OAuth authorization URL was missing state parameter"))?;
 
-    let (client_id, _) = oauth_session
-        .auth_manager
-        .get_credentials()
-        .await
-        .map_err(|err| laravel::Error::msg(err.to_string()))?;
-
-    let scopes = oauth_session.auth_manager.get_current_scopes().await;
     let flow = PendingOAuthFlow {
         user_id: user.id,
         mcp_server_id: mcp_server.id,
         credential_id,
         metadata: discovered_metadata,
-        client_id,
-        client_secret: mcp_server.oauth_client_secret.as_ref().map(|s| s.as_str().to_owned()),
+        client_id: client_config.client_id,
         scopes,
         use_client_metadata_doc,
     };
@@ -169,7 +209,7 @@ pub async fn redirect(
     cache::put(&flow_cache_key(&state), &flow, 10.minutes()).await?;
     session.put(OAUTH_SESSION_STATE_KEY, &state);
 
-    Ok(Redirect::to(oauth_session.auth_url))
+    Ok(Response::new(inertia::location(auth_url)?))
 }
 
 pub async fn callback(
@@ -177,22 +217,29 @@ pub async fn callback(
     session: Session,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> laravel::Result<Redirect> {
-    if let Some(error) = query.error {
-        let desc = query.error_description.unwrap_or(error);
-        inertia::flash("toast", format!("OAuth authorization denied: {desc}"))?;
-        return Ok(Redirect::to("/mcp-servers"));
-    }
-
-    let (Some(code), Some(state)) = (query.code.as_deref(), query.state.as_deref()) else {
-        inertia::flash("toast", "Missing OAuth callback parameters.")?;
+    // Check `state` against session BEFORE consuming it or showing any error text
+    // so cross-site forged callbacks cannot cancel real flows or spoof toast text.
+    let Some(state) = query.state.as_deref() else {
+        inertia::flash("toast", "Missing OAuth callback state.")?;
         return Ok(Redirect::to("/mcp-servers"));
     };
 
-    let expected_state: Option<String> = session.pull(OAUTH_SESSION_STATE_KEY);
+    let expected_state: Option<String> = session.get(OAUTH_SESSION_STATE_KEY);
     if expected_state.as_deref() != Some(state) {
         inertia::flash("toast", "OAuth state mismatch. Please start the connection flow again.")?;
         return Ok(Redirect::to("/mcp-servers"));
     }
+    session.forget(OAUTH_SESSION_STATE_KEY);
+
+    if query.error.is_some() {
+        inertia::flash("toast", "OAuth authorization was denied or failed.")?;
+        return Ok(Redirect::to("/mcp-servers"));
+    }
+
+    let Some(code) = query.code.as_deref() else {
+        inertia::flash("toast", "Missing OAuth authorization code.")?;
+        return Ok(Redirect::to("/mcp-servers"));
+    };
 
     let cache_key = flow_cache_key(state);
     let Some(flow): Option<PendingOAuthFlow> = cache::get(&cache_key).await? else {
@@ -213,6 +260,14 @@ pub async fn callback(
         return Ok(Redirect::to("/mcp-servers"));
     };
 
+    if server.auth_mode != AUTH_MODE_OAUTH2 || server.credential_id != Some(flow.credential_id) {
+        inertia::flash(
+            "toast",
+            "MCP server OAuth configuration changed during authorization. Please try again.",
+        )?;
+        return Ok(Redirect::to(format!("/mcp-servers/{}", server.id)));
+    }
+
     let allow_private = laravel::config()
         .section::<PlatformConfig>()
         .allow_private_upstream_urls;
@@ -221,13 +276,16 @@ pub async fn callback(
         .await
         .map_err(|err| laravel::Error::msg(err.to_string()))?;
 
+    // Re-run resolve_metadata() so rmcp populates `discovered_resource` identically to authorize (M4).
+    let _ = manager.resolve_metadata().await;
     manager.set_metadata(flow.metadata.clone());
+
     let mut client_cfg =
-        rmcp::transport::auth::OAuthClientConfig::new(flow.client_id.clone(), upstream_mcp::oauth_callback_url())
-            .with_application_type("web");
+        OAuthClientConfig::new(flow.client_id.clone(), upstream_mcp::oauth_callback_url()).with_application_type("web");
     client_cfg.scopes = flow.scopes.clone();
-    if let Some(secret) = &flow.client_secret {
-        client_cfg = client_cfg.with_client_secret(secret.clone());
+    // Re-read encrypted client_secret from DB row rather than caching plaintext secret.
+    if let Some(secret) = &server.oauth_client_secret {
+        client_cfg = client_cfg.with_client_secret(secret.as_str().to_owned());
     }
     manager
         .configure_client(client_cfg)
@@ -254,7 +312,7 @@ pub async fn callback(
         issuer: flow.metadata.issuer,
         client_id: Some(flow.client_id),
         scopes: manager.get_current_scopes().await,
-        resource: Some(server.endpoint_url.clone()),
+        resource: None,
         use_client_metadata_doc: flow.use_client_metadata_doc,
     };
 

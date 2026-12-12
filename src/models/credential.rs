@@ -79,7 +79,6 @@ pub struct Credential {
     pub name: String,
     pub slug: String,
     pub kind: String,
-    #[default]
     pub allowed_hosts: HostAllowlist,
     #[serde(skip)]
     pub secret_payload: Encrypted<CredentialPayload>,

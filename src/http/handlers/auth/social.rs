@@ -48,6 +48,10 @@ pub async fn callback(Params(provider): Params<Provider>, auth: Auth<User>) -> l
         SocialAuthOutcome::EmailUnverified => {
             Ok(redirect!(login::show).with("status", "Your SSO provider did not confirm your email address."))
         }
+        SocialAuthOutcome::AccountUnverified => Ok(redirect!(login::show).with(
+            "status",
+            "An unverified account with that email already exists. Sign in directly and link SSO in Account Settings.",
+        )),
         SocialAuthOutcome::RegistrationDisabled => {
             Ok(redirect!(login::show).with("status", "New account registration is currently disabled."))
         }

@@ -9,6 +9,7 @@ import {
     FieldError,
     Input,
     Select,
+    Textarea,
     ToggleSwitch,
     formatRelativeTime,
 } from '../../components/ui';
@@ -30,6 +31,7 @@ interface Props {
     credentials: Credential[];
     attached_credential: AttachedCredentialSummary | null;
     app_has_public_https: boolean;
+    has_oauth_client_secret?: boolean;
 }
 
 export default function McpServersShow({
@@ -105,15 +107,15 @@ export default function McpServersShow({
 
                 <div className="flex flex-wrap items-center gap-2">
                     {server.auth_mode === 'oauth2' && (
-                        <a
-                            href={`/mcp-servers/${server.id}/oauth/redirect`}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-blue-600 px-3.5 text-[13.5px] font-medium text-white shadow-xs transition-colors hover:bg-blue-700"
+                        <Button
+                            variant="primary"
+                            onClick={() => router.post(`/mcp-servers/${server.id}/oauth/redirect`)}
                         >
                             <ExternalLink className="size-3.5" />
                             {attached_credential?.oauth_status === 'connected'
                                 ? 'Reconnect OAuth'
                                 : 'Connect OAuth'}
-                        </a>
+                        </Button>
                     )}
                     <Button onClick={syncNow}>
                         <RefreshCw className="size-3.5" />
@@ -338,6 +340,54 @@ export default function McpServersShow({
                                         <FieldError message={errors.query_param} />
                                     </div>
                                 )}
+
+                                {authMode === 'oauth2' && (
+                                    <>
+                                        <div>
+                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
+                                                Pre-registered Client ID (optional)
+                                            </label>
+                                            <Input
+                                                name="oauth_client_id"
+                                                placeholder="Leave blank for CIMD / DCR"
+                                            />
+                                            <FieldError message={errors.oauth_client_id} />
+                                        </div>
+                                        <div>
+                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
+                                                Pre-registered Client Secret (optional)
+                                            </label>
+                                            <Input
+                                                name="oauth_client_secret"
+                                                type="password"
+                                                placeholder="Leave blank to keep existing"
+                                            />
+                                            <FieldError message={errors.oauth_client_secret} />
+                                        </div>
+                                    </>
+                                )}
+
+                                <div className="sm:col-span-2">
+                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
+                                        Extra static headers JSON (optional)
+                                    </label>
+                                    <Textarea
+                                        name="extra_headers_json"
+                                        rows={2}
+                                        defaultValue={
+                                            server.auth_injection_config?.extra_headers &&
+                                            Object.keys(server.auth_injection_config.extra_headers)
+                                                .length > 0
+                                                ? JSON.stringify(
+                                                      server.auth_injection_config.extra_headers,
+                                                  )
+                                                : ''
+                                        }
+                                        placeholder='{"X-Workspace-Id": "acme"}'
+                                        className="font-mono text-xs"
+                                    />
+                                    <FieldError message={errors.extra_headers_json} />
+                                </div>
 
                                 <div className="sm:col-span-2">
                                     <Button type="submit" variant="primary" disabled={processing}>

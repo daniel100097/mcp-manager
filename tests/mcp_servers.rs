@@ -368,3 +368,141 @@ async fn client_metadata_doc_is_served_on_public_https_app_url(app: Application)
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn server_update_preserves_extra_headers_clears_scheme_and_resets_oauth_on_endpoint_change(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::models::{
+        AUTH_MODE_OAUTH2, CREDENTIAL_KIND_OAUTH2, OAUTH_STATUS_CONNECTED, OAUTH_STATUS_DISCONNECTED, OAuthServerConfig,
+    };
+    use std::collections::BTreeMap;
+
+    let user = User::factory().create().await?;
+    let cred = create!(Credential {
+        user_id: user.id,
+        name: "API Key",
+        slug: "api-key",
+        kind: "static_secret",
+        allowed_hosts: HostAllowlist::default(),
+        secret_payload: CredentialPayload::static_secret("secret-val"),
+    })
+    .await?;
+
+    let mut headers = BTreeMap::new();
+    headers.insert("X-Tenant".to_owned(), "acme".to_owned());
+
+    let server = create!(McpServer {
+        user_id: user.id,
+        name: "Custom Header MCP",
+        slug: "ch_mcp",
+        endpoint_url: "https://mcp.example.com/mcp",
+        auth_mode: AUTH_MODE_CUSTOM_HEADER,
+        credential_id: Some(cred.id),
+        auth_injection_config: (AuthInjectionConfig {
+            header_name: Some("X-API-Key".to_owned()),
+            scheme: Some("Token".to_owned()),
+            extra_headers: headers,
+            ..Default::default()
+        }),
+    })
+    .await?;
+
+    // Renaming without submitting extra_headers_json must preserve extra_headers (M1),
+    // while submitting an empty scheme must clear scheme (M2).
+    app.patch(format!("/mcp-servers/{}", server.id))
+        .acting_as(&user)
+        .form([
+            ("name", "Renamed MCP"),
+            ("auth_mode", AUTH_MODE_CUSTOM_HEADER),
+            ("credential_id", &cred.id.to_string()),
+            ("header_name", "X-API-Key"),
+            ("scheme", ""),
+        ])
+        .await
+        .assert_redirect();
+
+    let updated = McpServer::find_or_fail(server.id).await?;
+    assert_eq!(updated.name, "Renamed MCP");
+    assert_eq!(updated.auth_injection_config.scheme, None);
+    assert_eq!(
+        updated
+            .auth_injection_config
+            .extra_headers
+            .get("X-Tenant")
+            .map(String::as_str),
+        Some("acme")
+    );
+
+    // Changing endpoint_url on an OAuth server must clear oauth_config, oauth_client_secret,
+    // and disconnect the attached OAuth credential (M3).
+    let oauth_cred = create!(Credential {
+        user_id: user.id,
+        name: "OAuth Cred",
+        slug: "oauth-cred",
+        kind: CREDENTIAL_KIND_OAUTH2,
+        allowed_hosts: HostAllowlist::default(),
+        secret_payload: CredentialPayload::oauth2_empty(),
+        oauth_status: Some(OAUTH_STATUS_CONNECTED),
+    })
+    .await?;
+
+    let oauth_srv = create!(McpServer {
+        user_id: user.id,
+        name: "OAuth MCP",
+        slug: "oauth_mcp",
+        endpoint_url: "https://server-a.example.com/mcp",
+        auth_mode: AUTH_MODE_OAUTH2,
+        credential_id: Some(oauth_cred.id),
+        auth_injection_config: AuthInjectionConfig::default(),
+        oauth_config: Some(OAuthServerConfig {
+            client_id: Some("client-a".to_owned()),
+            ..Default::default()
+        }),
+        oauth_client_secret: Some("secret-a"),
+    })
+    .await?;
+
+    app.patch(format!("/mcp-servers/{}", oauth_srv.id))
+        .acting_as(&user)
+        .form([
+            ("endpoint_url", "https://server-b.example.com/mcp"),
+            ("auth_mode", AUTH_MODE_OAUTH2),
+        ])
+        .await
+        .assert_redirect();
+
+    let reloaded_srv = McpServer::find_or_fail(oauth_srv.id).await?;
+    assert!(reloaded_srv.oauth_config.is_none());
+    assert!(reloaded_srv.oauth_client_secret.is_none());
+    assert_eq!(reloaded_srv.sync_status, SYNC_STATUS_AUTH_REQUIRED);
+
+    let reloaded_cred = Credential::find_or_fail(oauth_cred.id).await?;
+    assert_eq!(reloaded_cred.oauth_status.as_deref(), Some(OAUTH_STATUS_DISCONNECTED));
+
+    // Cross-tenant credential attachment must be rejected (422) and server/tool mutations 404.
+    let bob = User::factory().create().await?;
+    app.post("/mcp-servers")
+        .acting_as(&bob)
+        .form([
+            ("name", "Bob Steal"),
+            ("slug", "bob_steal"),
+            ("endpoint_url", "https://mcp.example.com/mcp"),
+            ("auth_mode", AUTH_MODE_BEARER_TOKEN),
+            ("credential_id", &cred.id.to_string()),
+        ])
+        .await
+        .assert_invalid(&["credential_id"]);
+
+    app.post(format!("/mcp-servers/{}/sync", server.id))
+        .acting_as(&bob)
+        .await
+        .assert_not_found();
+
+    app.post(format!("/mcp-servers/{}/oauth/redirect", oauth_srv.id))
+        .acting_as(&bob)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}

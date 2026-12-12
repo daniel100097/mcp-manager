@@ -16,6 +16,10 @@ pub enum ToolExecutionError {
     ArgumentsMustBeObject,
     #[error("Argument validation failed: {0}")]
     SchemaValidation(String),
+    #[error("Tool is no longer available on the upstream MCP server")]
+    ToolRemovedUpstream,
+    #[error("MCP server is currently disabled")]
+    ServerDisabled,
     #[error("{0}")]
     Upstream(#[from] UpstreamMcpError),
     #[error("MCP server not found")]
@@ -112,6 +116,10 @@ pub async fn execute_upstream_tool(
     tool: &McpTool,
     arguments_json: &str,
 ) -> laravel::Result<Result<ToolExecutionOutput, ToolExecutionError>> {
+    if tool.is_removed_upstream {
+        return Ok(Err(ToolExecutionError::ToolRemovedUpstream));
+    }
+
     let args = match parse_raw_arguments_json(arguments_json) {
         Ok(args) => args,
         Err(err) => return Ok(Err(err)),
@@ -126,6 +134,10 @@ pub async fn execute_upstream_tool(
     else {
         return Ok(Err(ToolExecutionError::ServerNotFound));
     };
+
+    if !server.is_enabled {
+        return Ok(Err(ToolExecutionError::ServerDisabled));
+    }
 
     let started = Instant::now();
     let call_result = upstream_mcp::session_pool()
