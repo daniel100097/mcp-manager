@@ -19,12 +19,9 @@ export default function CustomToolsIndex({ tools }: Props) {
 
             <header className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                        Custom Tools
-                    </h1>
+                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Custom Tools</h1>
                     <p className="mt-1 text-[13.5px] text-zinc-500">
-                        Sandboxed JavaScript tools with opaque host-scoped credentials and staged
-                        file upload support.
+                        Sandboxed JavaScript tools with opaque host-scoped credentials and staged file upload support.
                     </p>
                 </div>
 
@@ -46,9 +43,8 @@ export default function CustomToolsIndex({ tools }: Props) {
                         <div>
                             <p className="font-medium text-zinc-900">No custom tools yet</p>
                             <p className="mt-1 max-w-md text-[13px] text-zinc-500">
-                                Write a lightweight JS tool to bridge gaps in upstream MCP servers
-                                (such as multipart file uploads to YouTrack) without ever exposing
-                                API tokens to agents.
+                                Write a lightweight JS tool to bridge gaps in upstream MCP servers (such as multipart
+                                file uploads to YouTrack) without ever exposing API tokens to agents.
                             </p>
                         </div>
                         <Link
@@ -62,10 +58,7 @@ export default function CustomToolsIndex({ tools }: Props) {
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
                         {tools.map((tool) => (
-                            <div
-                                key={tool.id}
-                                className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
-                            >
+                            <div key={tool.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
                                 <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-2">
                                         <Link
@@ -86,15 +79,11 @@ export default function CustomToolsIndex({ tools }: Props) {
                                         {(tool.credential_count ?? 0) > 0 && (
                                             <Badge tone="blue">
                                                 {tool.credential_count}{' '}
-                                                {tool.credential_count === 1
-                                                    ? 'credential'
-                                                    : 'credentials'}
+                                                {tool.credential_count === 1 ? 'credential' : 'credentials'}
                                             </Badge>
                                         )}
                                     </div>
-                                    <p className="mt-1 line-clamp-1 text-xs text-zinc-500">
-                                        {tool.description}
-                                    </p>
+                                    <p className="mt-1 line-clamp-1 text-xs text-zinc-500">{tool.description}</p>
                                     {tool.allowed_hosts.length > 0 && (
                                         <p className="mt-1 font-mono text-[11px] text-zinc-400">
                                             Hosts: {tool.allowed_hosts.join(', ')}
@@ -139,11 +128,7 @@ export default function CustomToolsIndex({ tools }: Props) {
                                         size="sm"
                                         variant="danger"
                                         onClick={() => {
-                                            if (
-                                                window.confirm(
-                                                    `Delete custom tool "${tool.name}"?`,
-                                                )
-                                            ) {
+                                            if (window.confirm(`Delete custom tool "${tool.name}"?`)) {
                                                 router.delete(`/custom-tools/${tool.id}`, {
                                                     preserveScroll: true,
                                                 });

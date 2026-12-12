@@ -1,15 +1,7 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { Laptop, Plus } from 'lucide-react';
 import AppLayout from '../../layouts/AppLayout';
-import {
-    Badge,
-    Button,
-    Card,
-    FieldError,
-    Input,
-    ToggleSwitch,
-    formatRelativeTime,
-} from '../../components/ui';
+import { Badge, Button, Card, FieldError, Input, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import type { Machine } from '../../types';
 
 export default function MachinesIndex({ machines }: { machines: Machine[] }) {
@@ -19,9 +11,7 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
 
             <header className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                        Machines
-                    </h1>
+                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Machines</h1>
                     <p className="mt-0.5 text-[13px] text-zinc-500">
                         Each workstation or server authenticates with its own machine tokens.
                     </p>
@@ -38,18 +28,10 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
                     {({ errors, processing }) => (
                         <>
                             <div>
-                                <label
-                                    htmlFor="name"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
+                                <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                     Machine name
                                 </label>
-                                <Input
-                                    id="name"
-                                    name="name"
-                                    placeholder="MacBook Pro"
-                                    required
-                                />
+                                <Input id="name" name="name" placeholder="MacBook Pro" required />
                                 <FieldError message={errors.name} />
                             </div>
                             <div>
@@ -59,11 +41,7 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
                                 >
                                     Notes (optional)
                                 </label>
-                                <Input
-                                    id="description"
-                                    name="description"
-                                    placeholder="Primary work laptop"
-                                />
+                                <Input id="description" name="description" placeholder="Primary work laptop" />
                                 <FieldError message={errors.description} />
                             </div>
                             <Button type="submit" variant="primary" disabled={processing}>
@@ -99,9 +77,7 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
                                             >
                                                 {machine.name}
                                             </Link>
-                                            {!machine.is_enabled && (
-                                                <Badge tone="red">Disabled</Badge>
-                                            )}
+                                            {!machine.is_enabled && <Badge tone="red">Disabled</Badge>}
                                         </div>
                                         <div className="mt-0.5 text-xs text-zinc-500">
                                             {machine.tokens_count ?? 0} tokens · Last seen{' '}

@@ -22,18 +22,8 @@ export default function ActivityShow({ log }: Props) {
                     Back to Activity
                 </Link>
                 <div className="flex flex-wrap items-center gap-2.5">
-                    <h1 className="font-mono text-xl font-semibold text-zinc-950">
-                        {log.tool_name ?? log.mcp_method}
-                    </h1>
-                    <Badge
-                        tone={
-                            log.status === 'ok'
-                                ? 'green'
-                                : log.status === 'timeout'
-                                  ? 'amber'
-                                  : 'red'
-                        }
-                    >
+                    <h1 className="font-mono text-xl font-semibold text-zinc-950">{log.tool_name ?? log.mcp_method}</h1>
+                    <Badge tone={log.status === 'ok' ? 'green' : log.status === 'timeout' ? 'amber' : 'red'}>
                         {log.status}
                     </Badge>
                     <Badge tone="neutral">{log.source.replace('_', ' ')}</Badge>
@@ -50,23 +40,17 @@ export default function ActivityShow({ log }: Props) {
                         <dd className="mt-0.5 font-medium text-zinc-900">
                             {log.agent_slug ?? 'unknown'}
                             {log.agent_raw && (
-                                <span className="ml-1.5 text-xs font-normal text-zinc-400">
-                                    ({log.agent_raw})
-                                </span>
+                                <span className="ml-1.5 text-xs font-normal text-zinc-400">({log.agent_raw})</span>
                             )}
                         </dd>
                     </div>
                     <div>
                         <dt className="text-xs text-zinc-400">Machine</dt>
-                        <dd className="mt-0.5 font-medium text-zinc-900">
-                            {log.machine_name ?? '—'}
-                        </dd>
+                        <dd className="mt-0.5 font-medium text-zinc-900">{log.machine_name ?? '—'}</dd>
                     </div>
                     <div>
                         <dt className="text-xs text-zinc-400">Project</dt>
-                        <dd className="mt-0.5 font-mono text-xs text-zinc-900">
-                            {log.project_key ?? 'Machine-wide'}
-                        </dd>
+                        <dd className="mt-0.5 font-mono text-xs text-zinc-900">{log.project_key ?? 'Machine-wide'}</dd>
                     </div>
                     <div>
                         <dt className="text-xs text-zinc-400">MCP Method / Target</dt>
@@ -77,9 +61,7 @@ export default function ActivityShow({ log }: Props) {
                     </div>
                     <div>
                         <dt className="text-xs text-zinc-400">Client IP</dt>
-                        <dd className="mt-0.5 font-mono text-xs text-zinc-900">
-                            {log.client_ip ?? '—'}
-                        </dd>
+                        <dd className="mt-0.5 font-mono text-xs text-zinc-900">{log.client_ip ?? '—'}</dd>
                     </div>
                 </dl>
             </Card>

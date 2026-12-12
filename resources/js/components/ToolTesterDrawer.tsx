@@ -22,9 +22,7 @@ interface SchemaProperty {
 }
 
 function getXsrfToken(): string {
-    const match = document.cookie
-        .split('; ')
-        .find((row) => row.startsWith('XSRF-TOKEN='));
+    const match = document.cookie.split('; ').find((row) => row.startsWith('XSRF-TOKEN='));
     return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : '';
 }
 
@@ -45,7 +43,7 @@ function extractFlatProperties(schema: Record<string, unknown>): SchemaProperty[
         if (!rawDef || typeof rawDef !== 'object' || Array.isArray(rawDef)) continue;
         const def = rawDef as Record<string, unknown>;
         const rawType = Array.isArray(def.type)
-            ? def.type.find((t) => t !== 'null') ?? 'string'
+            ? (def.type.find((t) => t !== 'null') ?? 'string')
             : typeof def.type === 'string'
               ? def.type
               : 'string';
@@ -68,18 +66,10 @@ function extractFlatProperties(schema: Record<string, unknown>): SchemaProperty[
     return fields;
 }
 
-export default function ToolTesterDrawer({
-    tool,
-    onClose,
-}: {
-    tool: TestableTool | null;
-    onClose: () => void;
-}) {
-    const fields = useMemo(
-        () => (tool ? extractFlatProperties(tool.inputSchema) : []),
-        [tool],
-    );
-    const hasFlatFields = fields.length > 0 && fields.every((f) => ['string', 'number', 'integer', 'boolean'].includes(f.type));
+export default function ToolTesterDrawer({ tool, onClose }: { tool: TestableTool | null; onClose: () => void }) {
+    const fields = useMemo(() => (tool ? extractFlatProperties(tool.inputSchema) : []), [tool]);
+    const hasFlatFields =
+        fields.length > 0 && fields.every((f) => ['string', 'number', 'integer', 'boolean'].includes(f.type));
 
     const [mode, setMode] = useState<'form' | 'json'>('form');
     const [formValues, setFormValues] = useState<Record<string, unknown>>({});
@@ -127,9 +117,13 @@ export default function ToolTesterDrawer({
                 },
                 body: fd,
             });
-            const data = (await resp.json().catch(() => null)) as
-                | { upload_id?: string; filename?: string; size_bytes?: number; error?: string; message?: string }
-                | null;
+            const data = (await resp.json().catch(() => null)) as {
+                upload_id?: string;
+                filename?: string;
+                size_bytes?: number;
+                error?: string;
+                message?: string;
+            } | null;
             if (!resp.ok || !data?.upload_id) {
                 setError(data?.error || data?.message || `Upload failed with HTTP ${resp.status}`);
                 return;
@@ -246,16 +240,10 @@ export default function ToolTesterDrawer({
                 <div className="flex items-start justify-between gap-4 border-b border-black/[0.06] px-6 py-4">
                     <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                            <h2 className="truncate font-mono text-[15px] font-semibold text-zinc-950">
-                                {tool.name}
-                            </h2>
-                            <Badge tone="blue">
-                                {tool.targetKind === 'mcp_tool' ? 'MCP tool' : 'Custom tool'}
-                            </Badge>
+                            <h2 className="truncate font-mono text-[15px] font-semibold text-zinc-950">{tool.name}</h2>
+                            <Badge tone="blue">{tool.targetKind === 'mcp_tool' ? 'MCP tool' : 'Custom tool'}</Badge>
                         </div>
-                        {tool.description && (
-                            <p className="mt-1 text-xs text-zinc-500">{tool.description}</p>
-                        )}
+                        {tool.description && <p className="mt-1 text-xs text-zinc-500">{tool.description}</p>}
                     </div>
                     <button
                         type="button"
@@ -304,17 +292,11 @@ export default function ToolTesterDrawer({
                                 <div key={field.name}>
                                     <label className="mb-1 flex items-center gap-1.5 text-[13px] font-medium text-zinc-800">
                                         <span className="font-mono text-xs">{field.name}</span>
-                                        {field.required && (
-                                            <span className="text-xs text-red-600">*</span>
-                                        )}
-                                        <span className="text-[11px] font-normal text-zinc-400">
-                                            {field.type}
-                                        </span>
+                                        {field.required && <span className="text-xs text-red-600">*</span>}
+                                        <span className="text-[11px] font-normal text-zinc-400">{field.type}</span>
                                     </label>
                                     {field.description && (
-                                        <p className="mb-1.5 text-xs text-zinc-500">
-                                            {field.description}
-                                        </p>
+                                        <p className="mb-1.5 text-xs text-zinc-500">{field.description}</p>
                                     )}
                                     {field.isUpload ? (
                                         <div className="flex flex-col gap-2 rounded-xl border border-black/[0.08] bg-[#f7f7f8] p-3">
@@ -368,7 +350,7 @@ export default function ToolTesterDrawer({
                                                 }
                                                 className="size-4 rounded accent-ink"
                                             />
-                                            {Boolean(formValues[field.name]) ? 'true' : 'false'}
+                                            {formValues[field.name] ? 'true' : 'false'}
                                         </label>
                                     ) : field.enumValues ? (
                                         <Select
@@ -390,9 +372,7 @@ export default function ToolTesterDrawer({
                                     ) : (
                                         <Input
                                             type={
-                                                field.type === 'number' || field.type === 'integer'
-                                                    ? 'number'
-                                                    : 'text'
+                                                field.type === 'number' || field.type === 'integer' ? 'number' : 'text'
                                             }
                                             step={field.type === 'number' ? 'any' : undefined}
                                             value={String(formValues[field.name] ?? '')}
@@ -418,12 +398,7 @@ export default function ToolTesterDrawer({
                     )}
 
                     <div className="flex items-center gap-2">
-                        <Button
-                            type="button"
-                            variant="primary"
-                            onClick={runTool}
-                            disabled={running}
-                        >
+                        <Button type="button" variant="primary" onClick={runTool} disabled={running}>
                             <Play className="size-3.5" />
                             {running ? 'Running…' : 'Run tool'}
                         </Button>
@@ -442,9 +417,7 @@ export default function ToolTesterDrawer({
                                     <Badge tone={result.is_error ? 'red' : 'green'}>
                                         {result.is_error ? 'Tool returned error' : 'Success'}
                                     </Badge>
-                                    <span className="text-xs text-zinc-500">
-                                        {result.duration_ms} ms
-                                    </span>
+                                    <span className="text-xs text-zinc-500">{result.duration_ms} ms</span>
                                 </div>
                             </div>
 
@@ -457,17 +430,16 @@ export default function ToolTesterDrawer({
                                 </pre>
                             </div>
 
-                            {result.structured_content !== null &&
-                                result.structured_content !== undefined && (
-                                    <div>
-                                        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-zinc-400">
-                                            Structured Content
-                                        </div>
-                                        <pre className="max-h-60 overflow-auto rounded-xl bg-white p-3 font-mono text-xs text-zinc-800 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
-                                            {JSON.stringify(result.structured_content, null, 2)}
-                                        </pre>
+                            {result.structured_content !== null && result.structured_content !== undefined && (
+                                <div>
+                                    <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                                        Structured Content
                                     </div>
-                                )}
+                                    <pre className="max-h-60 overflow-auto rounded-xl bg-white p-3 font-mono text-xs text-zinc-800 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                        {JSON.stringify(result.structured_content, null, 2)}
+                                    </pre>
+                                </div>
+                            )}
 
                             {result.console_output && (
                                 <div>

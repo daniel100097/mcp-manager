@@ -1,14 +1,7 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { KeyRound, Plus, Shield, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import {
-    Badge,
-    Button,
-    Card,
-    FieldError,
-    Input,
-    formatRelativeTime,
-} from '../../components/ui';
+import { Badge, Button, Card, FieldError, Input, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Credential } from '../../types';
 
@@ -37,12 +30,9 @@ export default function CredentialsIndex({ credentials }: Props) {
 
             <header className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                        Credentials
-                    </h1>
+                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Credentials</h1>
                     <p className="mt-0.5 text-[13px] text-zinc-500">
-                        Encrypted API keys and OAuth tokens injected server-side — never exposed to
-                        agents.
+                        Encrypted API keys and OAuth tokens injected server-side — never exposed to agents.
                     </p>
                 </div>
 
@@ -79,12 +69,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                     >
                                         Name
                                     </label>
-                                    <Input
-                                        id="cred-name"
-                                        name="name"
-                                        placeholder="YouTrack Permanent Token"
-                                        required
-                                    />
+                                    <Input id="cred-name" name="name" placeholder="YouTrack Permanent Token" required />
                                     <FieldError message={errors.name} />
                                 </div>
 
@@ -118,8 +103,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                         placeholder="tickets.example.com, api.example.com:8443"
                                     />
                                     <p className="mt-1 text-xs text-zinc-400">
-                                        Exact lowercase hostnames with optional port. No wildcards or
-                                        schemes.
+                                        Exact lowercase hostnames with optional port. No wildcards or schemes.
                                     </p>
                                     <FieldError message={errors.allowed_hosts} />
                                 </div>
@@ -143,8 +127,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                     <div className="px-6 py-12 text-center">
                         <p className="text-[13.5px] font-medium text-zinc-900">No credentials yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
-                            Store API tokens here to attach them to upstream MCP servers or Custom
-                            JS Tools.
+                            Store API tokens here to attach them to upstream MCP servers or Custom JS Tools.
                         </p>
                     </div>
                 ) : (
@@ -164,9 +147,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                         <KeyRound className="size-3.5" />
                                                     )}
                                                 </span>
-                                                <span className="font-medium text-zinc-950">
-                                                    {cred.name}
-                                                </span>
+                                                <span className="font-medium text-zinc-950">{cred.name}</span>
                                                 <Badge tone={cred.kind === 'oauth2' ? 'blue' : 'neutral'}>
                                                     {cred.kind === 'oauth2' ? 'OAuth 2.1' : 'Static secret'}
                                                 </Badge>
@@ -210,28 +191,16 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                     </span>
                                                 )}
                                                 {cred.last_refreshed_at && (
-                                                    <span>
-                                                        Refreshed{' '}
-                                                        {formatRelativeTime(cred.last_refreshed_at)}
-                                                    </span>
+                                                    <span>Refreshed {formatRelativeTime(cred.last_refreshed_at)}</span>
                                                 )}
                                             </div>
                                         </div>
 
                                         <div className="flex items-center gap-2">
-                                            <Button
-                                                size="sm"
-                                                onClick={() =>
-                                                    setEditingId(isEditing ? null : cred.id)
-                                                }
-                                            >
+                                            <Button size="sm" onClick={() => setEditingId(isEditing ? null : cred.id)}>
                                                 {isEditing ? 'Cancel' : 'Edit'}
                                             </Button>
-                                            <Button
-                                                size="sm"
-                                                variant="danger"
-                                                onClick={() => deleteCredential(cred)}
-                                            >
+                                            <Button size="sm" variant="danger" onClick={() => deleteCredential(cred)}>
                                                 <Trash2 className="size-3.5" />
                                                 Delete
                                             </Button>
@@ -251,28 +220,21 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                         <label className="mb-1 block text-xs font-medium text-zinc-700">
                                                             Name
                                                         </label>
-                                                        <Input
-                                                            name="name"
-                                                            defaultValue={cred.name}
-                                                            required
-                                                        />
+                                                        <Input name="name" defaultValue={cred.name} required />
                                                         <FieldError message={errors.name} />
                                                     </div>
 
                                                     {cred.kind === 'static_secret' && (
                                                         <div>
                                                             <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                                Rotate secret (leave blank to keep
-                                                                current)
+                                                                Rotate secret (leave blank to keep current)
                                                             </label>
                                                             <Input
                                                                 name="secret_value"
                                                                 type="password"
                                                                 placeholder="••••••••••••"
                                                             />
-                                                            <FieldError
-                                                                message={errors.secret_value}
-                                                            />
+                                                            <FieldError message={errors.secret_value} />
                                                         </div>
                                                     )}
 
@@ -282,9 +244,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                         </label>
                                                         <Input
                                                             name="allowed_hosts"
-                                                            defaultValue={cred.allowed_hosts.join(
-                                                                ', ',
-                                                            )}
+                                                            defaultValue={cred.allowed_hosts.join(', ')}
                                                             placeholder="tickets.example.com"
                                                         />
                                                         <FieldError message={errors.allowed_hosts} />

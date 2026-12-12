@@ -15,21 +15,17 @@ interface Props {
 }
 
 export default function TokensIndex({ tokens, machines, projects, mcp_url }: Props) {
-    const [selectedMachineId, setSelectedMachineId] = useState<string>(
-        machines[0] ? String(machines[0].id) : '',
-    );
+    const [selectedMachineId, setSelectedMachineId] = useState<string>(machines[0] ? String(machines[0].id) : '');
 
     return (
         <AppLayout>
             <Head title="Tokens" />
 
             <header>
-                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                    Machine tokens
-                </h1>
+                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Machine tokens</h1>
                 <p className="mt-0.5 text-[13px] text-zinc-500">
-                    Manage bearer tokens across all your machines. Revoke or rotate anytime without
-                    touching upstream provider credentials.
+                    Manage bearer tokens across all your machines. Revoke or rotate anytime without touching upstream
+                    provider credentials.
                 </p>
             </header>
 
@@ -83,12 +79,7 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                                     >
                                         Label
                                     </label>
-                                    <Input
-                                        id="label"
-                                        name="name"
-                                        placeholder="Codex CLI"
-                                        required
-                                    />
+                                    <Input id="label" name="name" placeholder="Codex CLI" required />
                                     <FieldError message={errors.name} />
                                 </div>
 
@@ -106,13 +97,11 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                                         className="h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] outline-none"
                                     >
                                         <option value="">Any agent</option>
-                                        {KNOWN_AGENTS.filter((a) => a.slug !== 'generic').map(
-                                            (a) => (
-                                                <option key={a.slug} value={a.slug}>
-                                                    {a.label}
-                                                </option>
-                                            ),
-                                        )}
+                                        {KNOWN_AGENTS.filter((a) => a.slug !== 'generic').map((a) => (
+                                            <option key={a.slug} value={a.slug}>
+                                                {a.label}
+                                            </option>
+                                        ))}
                                     </select>
                                 </div>
 
@@ -160,27 +149,20 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                             >
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-semibold text-zinc-950">
-                                            {token.name}
-                                        </span>
+                                        <span className="font-semibold text-zinc-950">{token.name}</span>
                                         <code className="rounded bg-[#f7f7f8] px-1.5 py-0.5 font-mono text-xs text-zinc-600">
                                             {token.token_prefix}…
                                         </code>
                                         {token.revoked_at ? (
                                             <Badge tone="red">Revoked</Badge>
-                                        ) : token.expires_at &&
-                                          new Date(token.expires_at).getTime() <= Date.now() ? (
+                                        ) : token.expires_at && new Date(token.expires_at).getTime() <= Date.now() ? (
                                             <Badge tone="amber">Expired</Badge>
                                         ) : (
                                             <Badge tone="green">Active</Badge>
                                         )}
-                                        {token.bound_agent_slug && (
-                                            <Badge tone="blue">{token.bound_agent_slug}</Badge>
-                                        )}
+                                        {token.bound_agent_slug && <Badge tone="blue">{token.bound_agent_slug}</Badge>}
                                         {token.bound_project && (
-                                            <Badge tone="amber">
-                                                {token.bound_project.project_key}
-                                            </Badge>
+                                            <Badge tone="amber">{token.bound_project.project_key}</Badge>
                                         )}
                                     </div>
                                     <div className="mt-0.5 text-xs text-zinc-500">

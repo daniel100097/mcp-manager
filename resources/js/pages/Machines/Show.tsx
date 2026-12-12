@@ -4,15 +4,7 @@ import AppLayout from '../../layouts/AppLayout';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
 import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
-import {
-    Badge,
-    Button,
-    Card,
-    FieldError,
-    Input,
-    ToggleSwitch,
-    formatRelativeTime,
-} from '../../components/ui';
+import { Badge, Button, Card, FieldError, Input, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import type {
     CustomToolSummary,
     EffectiveTool,
@@ -50,8 +42,7 @@ export default function MachinesShow({
     effective_tools,
     preview_agent,
 }: Props) {
-    const mcpUrl =
-        typeof window !== 'undefined' ? `${window.location.origin}/mcp` : 'http://localhost:8000/mcp';
+    const mcpUrl = typeof window !== 'undefined' ? `${window.location.origin}/mcp` : 'http://localhost:8000/mcp';
 
     return (
         <AppLayout>
@@ -66,14 +57,8 @@ export default function MachinesShow({
                         / {machine.name}
                     </p>
                     <div className="mt-0.5 flex items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                            {machine.name}
-                        </h1>
-                        {machine.is_enabled ? (
-                            <Badge tone="green">Active</Badge>
-                        ) : (
-                            <Badge tone="red">Disabled</Badge>
-                        )}
+                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{machine.name}</h1>
+                        {machine.is_enabled ? <Badge tone="green">Active</Badge> : <Badge tone="red">Disabled</Badge>}
                     </div>
                 </div>
 
@@ -108,22 +93,15 @@ export default function MachinesShow({
                 <div className="flex flex-col gap-5 px-5 pb-5">
                     <div className="flex items-center justify-between gap-4 rounded-xl bg-[#f7f7f8] px-4 py-3">
                         <div>
-                            <div className="text-[13.5px] font-medium text-zinc-950">
-                                Machine enabled
-                            </div>
+                            <div className="text-[13.5px] font-medium text-zinc-950">Machine enabled</div>
                             <div className="text-xs text-zinc-500">
-                                Turning this off immediately blocks all MCP tool calls from this
-                                machine.
+                                Turning this off immediately blocks all MCP tool calls from this machine.
                             </div>
                         </div>
                         <ToggleSwitch
                             checked={machine.is_enabled}
                             onChange={(next) =>
-                                router.patch(
-                                    `/machines/${machine.id}`,
-                                    { is_enabled: next },
-                                    { preserveScroll: true },
-                                )
+                                router.patch(`/machines/${machine.id}`, { is_enabled: next }, { preserveScroll: true })
                             }
                             label="Toggle machine enabled"
                         />
@@ -131,12 +109,10 @@ export default function MachinesShow({
 
                     <div className="flex items-center justify-between gap-4 rounded-xl bg-[#f7f7f8] px-4 py-3">
                         <div>
-                            <div className="text-[13.5px] font-medium text-zinc-950">
-                                Auto-discover project keys
-                            </div>
+                            <div className="text-[13.5px] font-medium text-zinc-950">Auto-discover project keys</div>
                             <div className="text-xs text-zinc-500">
-                                Automatically register new project keys the first time an agent on
-                                this machine sends them.
+                                Automatically register new project keys the first time an agent on this machine sends
+                                them.
                             </div>
                         </div>
                         <ToggleSwitch
@@ -166,12 +142,7 @@ export default function MachinesShow({
                                     >
                                         Name
                                     </label>
-                                    <Input
-                                        id="edit-name"
-                                        name="name"
-                                        defaultValue={machine.name}
-                                        required
-                                    />
+                                    <Input id="edit-name" name="name" defaultValue={machine.name} required />
                                     <FieldError message={errors.name} />
                                 </div>
                                 <div>
@@ -216,12 +187,7 @@ export default function MachinesShow({
                                 >
                                     Token label
                                 </label>
-                                <Input
-                                    id="token-name"
-                                    name="name"
-                                    placeholder="Claude Code"
-                                    required
-                                />
+                                <Input id="token-name" name="name" placeholder="Claude Code" required />
                                 <FieldError message={errors.name} />
                             </div>
 
@@ -282,9 +248,7 @@ export default function MachinesShow({
 
             <Card title={`Tokens (${tokens.length})`}>
                 {tokens.length === 0 ? (
-                    <p className="px-5 pb-5 text-[13px] text-zinc-500">
-                        No tokens created for this machine yet.
-                    </p>
+                    <p className="px-5 pb-5 text-[13px] text-zinc-500">No tokens created for this machine yet.</p>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
                         {tokens.map((token) => (
@@ -294,29 +258,22 @@ export default function MachinesShow({
                             >
                                 <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-semibold text-zinc-950">
-                                            {token.name}
-                                        </span>
+                                        <span className="font-semibold text-zinc-950">{token.name}</span>
                                         <code className="rounded bg-[#f7f7f8] px-1.5 py-0.5 font-mono text-xs text-zinc-600">
                                             {token.token_prefix}…
                                         </code>
                                         {token.revoked_at ? (
                                             <Badge tone="red">Revoked</Badge>
-                                        ) : token.expires_at &&
-                                          new Date(token.expires_at).getTime() <= Date.now() ? (
+                                        ) : token.expires_at && new Date(token.expires_at).getTime() <= Date.now() ? (
                                             <Badge tone="amber">Expired</Badge>
                                         ) : (
                                             <Badge tone="green">Active</Badge>
                                         )}
                                         {token.bound_agent_slug && (
-                                            <Badge tone="blue">
-                                                Agent: {token.bound_agent_slug}
-                                            </Badge>
+                                            <Badge tone="blue">Agent: {token.bound_agent_slug}</Badge>
                                         )}
                                         {token.bound_project && (
-                                            <Badge tone="amber">
-                                                Project: {token.bound_project.project_key}
-                                            </Badge>
+                                            <Badge tone="amber">Project: {token.bound_project.project_key}</Badge>
                                         )}
                                     </div>
                                     <div className="mt-0.5 text-xs text-zinc-500">

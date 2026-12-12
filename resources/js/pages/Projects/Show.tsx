@@ -58,9 +58,7 @@ export default function ProjectsShow({
                         / {project.name}
                     </p>
                     <div className="mt-0.5 flex items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                            {project.name}
-                        </h1>
+                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{project.name}</h1>
                         <code className="rounded-lg bg-white px-2 py-0.5 font-mono text-xs text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.08)]">
                             {project.project_key}
                         </code>
@@ -98,12 +96,7 @@ export default function ProjectsShow({
                                 >
                                     Display name
                                 </label>
-                                <Input
-                                    id="proj-name"
-                                    name="name"
-                                    defaultValue={project.name}
-                                    required
-                                />
+                                <Input id="proj-name" name="name" defaultValue={project.name} required />
                                 <FieldError message={errors.name} />
                             </div>
                             <div>
@@ -151,11 +144,7 @@ export default function ProjectsShow({
                         ))}
                     </div>
 
-                    <ConnectSnippets
-                        mcpUrl={mcp_url}
-                        agent={agent}
-                        projectKey={project.project_key}
-                    />
+                    <ConnectSnippets mcpUrl={mcp_url} agent={agent} projectKey={project.project_key} />
                 </div>
             </Card>
 

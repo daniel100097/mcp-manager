@@ -63,13 +63,7 @@ export default function Login({ sso_providers, status }: Props) {
                                     >
                                         Email
                                     </label>
-                                    <Input
-                                        id="email"
-                                        name="email"
-                                        type="email"
-                                        autoComplete="username"
-                                        required
-                                    />
+                                    <Input id="email" name="email" type="email" autoComplete="username" required />
                                     <FieldError message={errors.email} />
                                 </div>
 

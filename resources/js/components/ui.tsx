@@ -27,14 +27,8 @@ export function Card({
             {(title || action) && (
                 <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3">
                     <div className="min-w-0">
-                        {title && (
-                            <h2 className="text-[15px] leading-5 font-semibold text-zinc-950">
-                                {title}
-                            </h2>
-                        )}
-                        {description && (
-                            <p className="mt-0.5 text-[13px] text-zinc-500">{description}</p>
-                        )}
+                        {title && <h2 className="text-[15px] leading-5 font-semibold text-zinc-950">{title}</h2>}
+                        {description && <p className="mt-0.5 text-[13px] text-zinc-500">{description}</p>}
                     </div>
                     {action}
                 </div>
@@ -110,10 +104,7 @@ export function ToggleSwitch({
     );
 }
 
-export function Input({
-    className = '',
-    ...props
-}: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className = '', ...props }: InputHTMLAttributes<HTMLInputElement>) {
     return (
         <input
             className={`h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none placeholder:text-zinc-400 focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
@@ -122,10 +113,7 @@ export function Input({
     );
 }
 
-export function Select({
-    className = '',
-    ...props
-}: SelectHTMLAttributes<HTMLSelectElement>) {
+export function Select({ className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
     return (
         <select
             className={`h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
@@ -134,10 +122,7 @@ export function Select({
     );
 }
 
-export function Textarea({
-    className = '',
-    ...props
-}: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function Textarea({ className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
     return (
         <textarea
             className={`w-full rounded-[10px] bg-white px-3 py-2 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none placeholder:text-zinc-400 focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
@@ -161,9 +146,7 @@ export function Badge({
         red: 'bg-red-50 text-[#b42318]',
     };
     return (
-        <span
-            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${tones[tone]}`}
-        >
+        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${tones[tone]}`}>
             {children}
         </span>
     );

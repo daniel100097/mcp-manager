@@ -12,9 +12,7 @@ interface Props {
 export default function McpServersCreate({ credentials }: Props) {
     const [authMode, setAuthMode] = useState('none');
 
-    const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(
-        authMode,
-    );
+    const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
 
     return (
         <AppLayout>
@@ -28,12 +26,9 @@ export default function McpServersCreate({ credentials }: Props) {
                     <ArrowLeft className="size-3.5" />
                     Back to MCP Servers
                 </Link>
-                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                    Add MCP server
-                </h1>
+                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Add MCP server</h1>
                 <p className="text-[13px] text-zinc-500">
-                    Register a remote Streamable HTTP MCP provider (protocol versions 2025-03-26
-                    through 2026-07-28).
+                    Register a remote Streamable HTTP MCP provider (protocol versions 2025-03-26 through 2026-07-28).
                 </p>
             </header>
 
@@ -42,10 +37,7 @@ export default function McpServersCreate({ credentials }: Props) {
                     {({ errors, processing }) => (
                         <>
                             <div>
-                                <label
-                                    htmlFor="name"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
+                                <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                     Display name
                                 </label>
                                 <Input id="name" name="name" placeholder="YouTrack" required />
@@ -53,21 +45,13 @@ export default function McpServersCreate({ credentials }: Props) {
                             </div>
 
                             <div>
-                                <label
-                                    htmlFor="slug"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
+                                <label htmlFor="slug" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                     Slug (immutable tool prefix)
                                 </label>
-                                <Input
-                                    id="slug"
-                                    name="slug"
-                                    placeholder="youtrack"
-                                    className="font-mono"
-                                />
+                                <Input id="slug" name="slug" placeholder="youtrack" className="font-mono" />
                                 <p className="mt-1 text-xs text-zinc-400">
-                                    Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave
-                                    blank to derive from name.
+                                    Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from
+                                    name.
                                 </p>
                                 <FieldError message={errors.slug} />
                             </div>
@@ -125,12 +109,8 @@ export default function McpServersCreate({ credentials }: Props) {
                                     defaultValue="enable_all"
                                 >
                                     <option value="enable_all">Enable all discovered tools</option>
-                                    <option value="read_only_hint_only">
-                                        Enable read-only hinted tools only
-                                    </option>
-                                    <option value="disable_all">
-                                        Disable all new tools until reviewed
-                                    </option>
+                                    <option value="read_only_hint_only">Enable read-only hinted tools only</option>
+                                    <option value="disable_all">Disable all new tools until reviewed</option>
                                 </Select>
                                 <FieldError message={errors.default_new_tools_mode} />
                             </div>
@@ -174,12 +154,7 @@ export default function McpServersCreate({ credentials }: Props) {
                                         >
                                             Header name
                                         </label>
-                                        <Input
-                                            id="header_name"
-                                            name="header_name"
-                                            placeholder="X-API-Key"
-                                            required
-                                        />
+                                        <Input id="header_name" name="header_name" placeholder="X-API-Key" required />
                                         <FieldError message={errors.header_name} />
                                     </div>
                                     <div>
@@ -207,12 +182,7 @@ export default function McpServersCreate({ credentials }: Props) {
                                     >
                                         Query parameter name
                                     </label>
-                                    <Input
-                                        id="query_param"
-                                        name="query_param"
-                                        placeholder="api_key"
-                                        required
-                                    />
+                                    <Input id="query_param" name="query_param" placeholder="api_key" required />
                                     <FieldError message={errors.query_param} />
                                 </div>
                             )}
@@ -220,10 +190,9 @@ export default function McpServersCreate({ credentials }: Props) {
                             {authMode === 'oauth2' && (
                                 <>
                                     <div className="rounded-xl bg-blue-50/70 px-4 py-3 text-xs text-blue-900 sm:col-span-2">
-                                        A dedicated 1:1 OAuth 2.1 credential will be created for this
-                                        server. Leave client ID/secret blank for automatic CIMD or
-                                        Dynamic Client Registration, or fill them in for a
-                                        pre-registered OAuth app.
+                                        A dedicated 1:1 OAuth 2.1 credential will be created for this server. Leave
+                                        client ID/secret blank for automatic CIMD or Dynamic Client Registration, or
+                                        fill them in for a pre-registered OAuth app.
                                     </div>
                                     <div>
                                         <label
@@ -232,11 +201,7 @@ export default function McpServersCreate({ credentials }: Props) {
                                         >
                                             Pre-registered Client ID (optional)
                                         </label>
-                                        <Input
-                                            id="oauth_client_id"
-                                            name="oauth_client_id"
-                                            placeholder="Optional"
-                                        />
+                                        <Input id="oauth_client_id" name="oauth_client_id" placeholder="Optional" />
                                         <FieldError message={errors.oauth_client_id} />
                                     </div>
                                     <div>

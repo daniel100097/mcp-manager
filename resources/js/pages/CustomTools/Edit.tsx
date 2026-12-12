@@ -2,16 +2,7 @@ import { Head, Link, router, useForm } from '@inertiajs/react';
 import { Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import ToolTesterDrawer, { type TestableTool } from '../../components/ToolTesterDrawer';
-import {
-    Badge,
-    Button,
-    Card,
-    FieldError,
-    Input,
-    Select,
-    Textarea,
-    ToggleSwitch,
-} from '../../components/ui';
+import { Badge, Button, Card, FieldError, Input, Select, Textarea, ToggleSwitch } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { CustomTool, CustomToolCredentialBinding } from '../../types';
 
@@ -125,9 +116,7 @@ function schemaToParams(schema: Record<string, unknown>): BuilderParam[] {
     const props = schema?.properties;
     if (!props || typeof props !== 'object' || Array.isArray(props)) return [];
     const reqSet = new Set(
-        Array.isArray(schema.required)
-            ? schema.required.filter((v): v is string => typeof v === 'string')
-            : [],
+        Array.isArray(schema.required) ? schema.required.filter((v): v is string => typeof v === 'string') : [],
     );
     const out: BuilderParam[] = [];
     for (const [name, raw] of Object.entries(props as Record<string, unknown>)) {
@@ -135,9 +124,7 @@ function schemaToParams(schema: Record<string, unknown>): BuilderParam[] {
         const def = raw as Record<string, unknown>;
         const rawType = typeof def.type === 'string' ? def.type : 'string';
         const type: BuilderParam['type'] =
-            rawType === 'number' || rawType === 'integer' || rawType === 'boolean'
-                ? rawType
-                : 'string';
+            rawType === 'number' || rawType === 'integer' || rawType === 'boolean' ? rawType : 'string';
         out.push({
             name,
             type,
@@ -254,8 +241,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
             ...prev,
             name: 'YouTrack Upload Attachment',
             slug: 'youtrack_upload_attachment',
-            description:
-                'Attach a staged local file to a YouTrack issue without exposing credentials to agents.',
+            description: 'Attach a staged local file to a YouTrack issue without exposing credentials to agents.',
             input_schema_json: schemaJson,
             code: YOUTRACK_TEMPLATE_CODE,
             allowed_hosts: prev.allowed_hosts || 'youtrack.example.com',
@@ -355,9 +341,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                 >
                     <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
                         <div>
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Display name
-                            </label>
+                            <label className="mb-1 block text-xs font-medium text-zinc-700">Display name</label>
                             <Input
                                 value={form.data.name}
                                 onChange={(e) => {
@@ -418,8 +402,8 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 className="font-mono text-xs"
                             />
                             <p className="mt-1 text-[11px] text-zinc-400">
-                                Leave empty for pure computation tools (blocks all ctx.fetch calls).
-                                Required when binding credentials.
+                                Leave empty for pure computation tools (blocks all ctx.fetch calls). Required when
+                                binding credentials.
                             </p>
                             <FieldError message={form.errors.allowed_hosts} />
                         </div>
@@ -434,10 +418,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 max={30000}
                                 value={form.data.timeout_ms}
                                 onChange={(e) =>
-                                    form.setData(
-                                        'timeout_ms',
-                                        Number.parseInt(e.target.value, 10) || 10000,
-                                    )
+                                    form.setData('timeout_ms', Number.parseInt(e.target.value, 10) || 10000)
                                 }
                             />
                             <FieldError message={form.errors.timeout_ms} />
@@ -453,10 +434,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 max={64}
                                 value={form.data.memory_limit_mb}
                                 onChange={(e) =>
-                                    form.setData(
-                                        'memory_limit_mb',
-                                        Number.parseInt(e.target.value, 10) || 16,
-                                    )
+                                    form.setData('memory_limit_mb', Number.parseInt(e.target.value, 10) || 16)
                                 }
                             />
                             <FieldError message={form.errors.memory_limit_mb} />
@@ -464,12 +442,9 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
 
                         <div className="flex items-center justify-between rounded-xl bg-[#f7f7f8] px-4 py-3 sm:col-span-2">
                             <div>
-                                <div className="text-[13px] font-medium text-zinc-900">
-                                    Tool enabled
-                                </div>
+                                <div className="text-[13px] font-medium text-zinc-900">Tool enabled</div>
                                 <div className="text-xs text-zinc-500">
-                                    Disable globally to immediately stop all agents from calling
-                                    this tool.
+                                    Disable globally to immediately stop all agents from calling this tool.
                                 </div>
                             </div>
                             <ToggleSwitch
@@ -485,12 +460,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                     title="Bound credentials (opaque secret handles)"
                     description="JS receives an opaque handle from ctx.secret('ALIAS'). Real secrets are substituted only inside ctx.fetch headers for matching credential allowed hosts."
                     action={
-                        <Button
-                            type="button"
-                            size="sm"
-                            onClick={addBinding}
-                            disabled={credentials.length === 0}
-                        >
+                        <Button type="button" size="sm" onClick={addBinding} disabled={credentials.length === 0}>
                             <Plus className="size-3.5" />
                             Bind credential
                         </Button>
@@ -506,14 +476,10 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 to bind it here.
                             </p>
                         ) : form.data.credential_bindings.length === 0 ? (
-                            <p className="text-[13px] text-zinc-500">
-                                No credentials bound to this tool.
-                            </p>
+                            <p className="text-[13px] text-zinc-500">No credentials bound to this tool.</p>
                         ) : (
                             form.data.credential_bindings.map((binding, idx) => {
-                                const selectedCred = credentials.find(
-                                    (c) => c.id === binding.credential_id,
-                                );
+                                const selectedCred = credentials.find((c) => c.id === binding.credential_id);
                                 return (
                                     <div
                                         key={idx}
@@ -547,10 +513,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                     const next = [...form.data.credential_bindings];
                                                     next[idx] = {
                                                         ...next[idx],
-                                                        credential_id: Number.parseInt(
-                                                            e.target.value,
-                                                            10,
-                                                        ),
+                                                        credential_id: Number.parseInt(e.target.value, 10),
                                                     };
                                                     form.setData('credential_bindings', next);
                                                 }}
@@ -564,13 +527,11 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                     </option>
                                                 ))}
                                             </Select>
-                                            {selectedCred &&
-                                                selectedCred.allowed_hosts.length === 0 && (
-                                                    <p className="mt-1 text-[11px] text-amber-700">
-                                                        Set Allowed Hosts on this credential before
-                                                        saving.
-                                                    </p>
-                                                )}
+                                            {selectedCred && selectedCred.allowed_hosts.length === 0 && (
+                                                <p className="mt-1 text-[11px] text-amber-700">
+                                                    Set Allowed Hosts on this credential before saving.
+                                                </p>
+                                            )}
                                         </div>
                                         <Button
                                             type="button"
@@ -579,9 +540,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                             onClick={() =>
                                                 form.setData(
                                                     'credential_bindings',
-                                                    form.data.credential_bindings.filter(
-                                                        (_, i) => i !== idx,
-                                                    ),
+                                                    form.data.credential_bindings.filter((_, i) => i !== idx),
                                                 )
                                             }
                                         >
@@ -623,9 +582,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 type="button"
                                 onClick={() => switchSchemaMode('json')}
                                 className={`cursor-pointer rounded-md px-2.5 py-1 font-medium ${
-                                    schemaMode === 'json'
-                                        ? 'bg-white text-zinc-950 shadow-xs'
-                                        : 'text-zinc-500'
+                                    schemaMode === 'json' ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-500'
                                 }`}
                             >
                                 Raw JSON
@@ -699,9 +656,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                             type="button"
                                             size="sm"
                                             variant="danger"
-                                            onClick={() =>
-                                                syncParams(params.filter((_, i) => i !== idx))
-                                            }
+                                            onClick={() => syncParams(params.filter((_, i) => i !== idx))}
                                         >
                                             <Trash2 className="size-3.5" />
                                         </Button>
@@ -810,11 +765,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                         Cancel
                     </Link>
                     <Button type="submit" variant="primary" disabled={form.processing}>
-                        {form.processing
-                            ? 'Saving…'
-                            : isEdit
-                              ? 'Save changes'
-                              : 'Create custom tool'}
+                        {form.processing ? 'Saving…' : isEdit ? 'Save changes' : 'Create custom tool'}
                     </Button>
                 </div>
             </form>

@@ -1,12 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { Plug, Plus, RefreshCw } from 'lucide-react';
-import {
-    Badge,
-    Button,
-    Card,
-    ToggleSwitch,
-    formatRelativeTime,
-} from '../../components/ui';
+import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { McpServer } from '../../types';
 
@@ -23,11 +17,7 @@ function syncBadgeTone(status: string): 'green' | 'amber' | 'red' | 'neutral' {
 
 export default function McpServersIndex({ servers }: Props) {
     const toggleServer = (server: McpServer, next: boolean) => {
-        router.patch(
-            `/mcp-servers/${server.id}`,
-            { is_enabled: next },
-            { preserveScroll: true },
-        );
+        router.patch(`/mcp-servers/${server.id}`, { is_enabled: next }, { preserveScroll: true });
     };
 
     const syncServer = (server: McpServer) => {
@@ -40,12 +30,9 @@ export default function McpServersIndex({ servers }: Props) {
 
             <header className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                        MCP Servers
-                    </h1>
+                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">MCP Servers</h1>
                     <p className="mt-0.5 text-[13px] text-zinc-500">
-                        Connect upstream remote MCP servers over Streamable HTTP and control their
-                        tools.
+                        Connect upstream remote MCP servers over Streamable HTTP and control their tools.
                     </p>
                 </div>
 
@@ -61,12 +48,10 @@ export default function McpServersIndex({ servers }: Props) {
             <Card title={`Connected servers (${servers.length})`}>
                 {servers.length === 0 ? (
                     <div className="px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">
-                            No upstream MCP servers yet
-                        </p>
+                        <p className="text-[13.5px] font-medium text-zinc-900">No upstream MCP servers yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
-                            Add a remote MCP endpoint to sync its tools and proxy them securely
-                            through your unified gateway.
+                            Add a remote MCP endpoint to sync its tools and proxy them securely through your unified
+                            gateway.
                         </p>
                     </div>
                 ) : (
@@ -87,37 +72,26 @@ export default function McpServersIndex({ servers }: Props) {
                                         >
                                             {server.name}
                                         </Link>
-                                        <span className="font-mono text-xs text-zinc-400">
-                                            {server.slug}
-                                        </span>
+                                        <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
                                         <Badge tone={syncBadgeTone(server.sync_status)}>
                                             {server.sync_status.replace('_', ' ')}
                                         </Badge>
                                         {server.detected_protocol_version && (
-                                            <Badge tone="neutral">
-                                                MCP {server.detected_protocol_version}
-                                            </Badge>
+                                            <Badge tone="neutral">MCP {server.detected_protocol_version}</Badge>
                                         )}
                                     </div>
 
                                     <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
-                                        <span className="truncate font-mono">
-                                            {server.endpoint_url}
-                                        </span>
+                                        <span className="truncate font-mono">{server.endpoint_url}</span>
                                         <span>
-                                            {server.enabled_tool_count ?? 0}/
-                                            {server.tool_count ?? 0} tools enabled
+                                            {server.enabled_tool_count ?? 0}/{server.tool_count ?? 0} tools enabled
                                         </span>
                                         <span>Auth: {server.auth_mode.replace('_', ' ')}</span>
-                                        <span>
-                                            Synced {formatRelativeTime(server.last_synced_at)}
-                                        </span>
+                                        <span>Synced {formatRelativeTime(server.last_synced_at)}</span>
                                     </div>
 
                                     {server.last_sync_error && (
-                                        <p className="mt-1.5 text-xs text-red-600">
-                                            {server.last_sync_error}
-                                        </p>
+                                        <p className="mt-1.5 text-xs text-red-600">{server.last_sync_error}</p>
                                     )}
                                 </div>
 

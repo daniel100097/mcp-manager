@@ -36,8 +36,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                     <div className="text-xs text-zinc-400">actions</div>
                 </div>
                 <p className="mt-2 max-w-md text-[13px] text-zinc-500">
-                    Connect a machine and call tools through the unified MCP gateway to see live
-                    flows here.
+                    Connect a machine and call tools through the unified MCP gateway to see live flows here.
                 </p>
             </div>
         );
@@ -67,15 +66,11 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
     let cursorY = topPad;
     const positioned: PositionedBranch[] = flow.branches.map((branch, idx) => {
         const expanded = Boolean(expandedBranches[branch.key]);
-        const visible = expanded
-            ? branch.targets
-            : branch.targets.slice(0, MAX_VISIBLE_TARGETS);
+        const visible = expanded ? branch.targets : branch.targets.slice(0, MAX_VISIBLE_TARGETS);
         const hiddenCount = expanded ? 0 : Math.max(0, branch.targets.length - MAX_VISIBLE_TARGETS);
         const hiddenActions = expanded
             ? 0
-            : branch.targets
-                  .slice(MAX_VISIBLE_TARGETS)
-                  .reduce((acc, item) => acc + item.count, 0);
+            : branch.targets.slice(MAX_VISIBLE_TARGETS).reduce((acc, item) => acc + item.count, 0);
 
         const items: PositionedTarget[] = visible.map((t, tIdx) => ({
             key: t.key,
@@ -158,8 +153,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                 {positioned.map(({ branch, colorIdx, midY, targets }) => {
                     const palette = BRANCH_PALETTE[colorIdx];
                     const isActive = hoveredBranch === null || hoveredBranch === branch.key;
-                    const strokeColor =
-                        hoveredBranch === branch.key ? palette.strokeActive : palette.stroke;
+                    const strokeColor = hoveredBranch === branch.key ? palette.strokeActive : palette.stroke;
                     const opacity = isActive ? 0.68 : 0.18;
 
                     return (
@@ -189,14 +183,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
 
                 {/* Root node (Left) */}
                 <g transform={`translate(${rootX}, ${rootY - 38})`}>
-                    <rect
-                        width={rootW}
-                        height={76}
-                        rx={14}
-                        fill="#ffffff"
-                        stroke="rgba(0,0,0,0.08)"
-                        strokeWidth={1}
-                    />
+                    <rect width={rootW} height={76} rx={14} fill="#ffffff" stroke="rgba(0,0,0,0.08)" strokeWidth={1} />
                     <text
                         x={16}
                         y={35}
@@ -205,12 +192,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                     >
                         {flow.total_actions}
                     </text>
-                    <text
-                        x={16}
-                        y={56}
-                        className="fill-zinc-400 text-[12.5px]"
-                        style={{ fontFamily: 'inherit' }}
-                    >
+                    <text x={16} y={56} className="fill-zinc-400 text-[12.5px]" style={{ fontFamily: 'inherit' }}>
                         {flow.total_actions === 1 ? 'action' : 'actions'}
                     </text>
                 </g>
@@ -234,11 +216,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                 height={42}
                                 rx={12}
                                 fill="#ffffff"
-                                stroke={
-                                    hoveredBranch === branch.key
-                                        ? palette.strokeActive
-                                        : 'rgba(0,0,0,0.08)'
-                                }
+                                stroke={hoveredBranch === branch.key ? palette.strokeActive : 'rgba(0,0,0,0.08)'}
                                 strokeWidth={1}
                             />
                             <circle cx={18} cy={21} r={4.5} fill={palette.dot} />
@@ -248,9 +226,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                 className="fill-zinc-950 text-[13.5px] font-medium"
                                 style={{ fontFamily: 'inherit' }}
                             >
-                                {branch.label.length > 18
-                                    ? `${branch.label.slice(0, 17)}…`
-                                    : branch.label}
+                                {branch.label.length > 18 ? `${branch.label.slice(0, 17)}…` : branch.label}
                             </text>
                             <text
                                 x={midW - 14}
@@ -292,12 +268,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                         }
                                     }}
                                 >
-                                    <circle
-                                        cx={0}
-                                        cy={0}
-                                        r={3.5}
-                                        fill={target.isOverflow ? '#a1a1aa' : palette.dot}
-                                    />
+                                    <circle cx={0} cy={0} r={3.5} fill={target.isOverflow ? '#a1a1aa' : palette.dot} />
                                     <text
                                         x={14}
                                         y={4}
@@ -308,9 +279,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                         }
                                         style={{ fontFamily: 'inherit' }}
                                     >
-                                        {target.label.length > 26
-                                            ? `${target.label.slice(0, 25)}…`
-                                            : target.label}
+                                        {target.label.length > 26 ? `${target.label.slice(0, 25)}…` : target.label}
                                     </text>
                                     <text
                                         x={276}

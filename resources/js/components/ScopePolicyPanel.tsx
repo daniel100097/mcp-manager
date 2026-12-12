@@ -1,14 +1,7 @@
 import { router, useForm } from '@inertiajs/react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import type {
-    CustomToolSummary,
-    EffectiveTool,
-    McpAssignment,
-    McpServer,
-    McpTool,
-    ToolOverride,
-} from '../types';
+import type { CustomToolSummary, EffectiveTool, McpAssignment, McpServer, McpTool, ToolOverride } from '../types';
 import { KNOWN_AGENTS } from './ConnectSnippets';
 import ToolTesterDrawer, { type TestableTool } from './ToolTesterDrawer';
 import { Badge, Button, Card, FieldError, Input, Select, ToggleSwitch } from './ui';
@@ -128,9 +121,7 @@ export default function ScopePolicyPanel({
         <div className="flex flex-col gap-6">
             <Card
                 title={
-                    scopeKind === 'machine'
-                        ? 'Machine-wide MCP & tool assignments'
-                        : 'Project MCP & tool assignments'
+                    scopeKind === 'machine' ? 'Machine-wide MCP & tool assignments' : 'Project MCP & tool assignments'
                 }
                 description={
                     scopeKind === 'machine'
@@ -166,18 +157,10 @@ export default function ScopePolicyPanel({
                                     >
                                         <div className="min-w-0">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <span className="font-medium text-zinc-950">
-                                                    {label}
-                                                </span>
-                                                {assignment.custom_tool_id && (
-                                                    <Badge tone="blue">Custom tool</Badge>
-                                                )}
-                                                <Badge
-                                                    tone={assignment.is_enabled ? 'green' : 'red'}
-                                                >
-                                                    {assignment.is_enabled
-                                                        ? 'Enabled'
-                                                        : 'Suppressed'}
+                                                <span className="font-medium text-zinc-950">{label}</span>
+                                                {assignment.custom_tool_id && <Badge tone="blue">Custom tool</Badge>}
+                                                <Badge tone={assignment.is_enabled ? 'green' : 'red'}>
+                                                    {assignment.is_enabled ? 'Enabled' : 'Suppressed'}
                                                 </Badge>
                                                 <Badge tone="neutral">
                                                     {assignment.agent_filter_mode === 'all'
@@ -255,38 +238,23 @@ export default function ScopePolicyPanel({
                                     )}
                                 </Select>
                                 <FieldError
-                                    message={
-                                        assignForm.errors.mcp_server_id ||
-                                        assignForm.errors.custom_tool_id
-                                    }
+                                    message={assignForm.errors.mcp_server_id || assignForm.errors.custom_tool_id}
                                 />
                             </div>
 
                             {scopeKind === 'project' && (
                                 <div>
-                                    <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                        Rule
-                                    </label>
-                                    <Select
-                                        value={ruleEnabled}
-                                        onChange={(e) => setRuleEnabled(e.target.value)}
-                                    >
+                                    <label className="mb-1 block text-xs font-medium text-zinc-700">Rule</label>
+                                    <Select value={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.value)}>
                                         <option value="1">Enable for this project</option>
-                                        <option value="0">
-                                            Suppress (disable for this project)
-                                        </option>
+                                        <option value="0">Suppress (disable for this project)</option>
                                     </Select>
                                 </div>
                             )}
 
                             <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                    Agent filter
-                                </label>
-                                <Select
-                                    value={filterMode}
-                                    onChange={(e) => setFilterMode(e.target.value)}
-                                >
+                                <label className="mb-1 block text-xs font-medium text-zinc-700">Agent filter</label>
+                                <Select value={filterMode} onChange={(e) => setFilterMode(e.target.value)}>
                                     <option value="all">All agents</option>
                                     <option value="allow_only">Allow only…</option>
                                     <option value="deny_only">Deny only…</option>
@@ -351,10 +319,7 @@ export default function ScopePolicyPanel({
 
                                     <div className="flex items-center gap-2.5">
                                         {ov && (
-                                            <Button
-                                                size="sm"
-                                                onClick={() => resetToolOverride(tool)}
-                                            >
+                                            <Button size="sm" onClick={() => resetToolOverride(tool)}>
                                                 Reset
                                             </Button>
                                         )}
@@ -391,8 +356,8 @@ export default function ScopePolicyPanel({
             >
                 {effectiveTools.length === 0 ? (
                     <div className="px-6 py-8 text-center text-[13px] text-zinc-500">
-                        No tools are currently exposed for{' '}
-                        <span className="font-mono">{previewAgent}</span> in this scope.
+                        No tools are currently exposed for <span className="font-mono">{previewAgent}</span> in this
+                        scope.
                     </div>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
@@ -411,9 +376,7 @@ export default function ScopePolicyPanel({
                                             </span>
                                             <Badge tone="neutral">{tool.server_name}</Badge>
                                             <Badge tone="blue">{tool.source_scope}</Badge>
-                                            {tool.upload_fields.length > 0 && (
-                                                <Badge tone="amber">Staged upload</Badge>
-                                            )}
+                                            {tool.upload_fields.length > 0 && <Badge tone="amber">Staged upload</Badge>}
                                         </div>
                                         {tool.description && (
                                             <p className="mt-0.5 line-clamp-1 text-xs text-zinc-500">
@@ -426,9 +389,7 @@ export default function ScopePolicyPanel({
                                             size="sm"
                                             onClick={() =>
                                                 setTestingTool({
-                                                    targetKind: isCustom
-                                                        ? 'custom_tool'
-                                                        : 'mcp_tool',
+                                                    targetKind: isCustom ? 'custom_tool' : 'mcp_tool',
                                                     targetId,
                                                     name: tool.exposed_name,
                                                     description: tool.description,

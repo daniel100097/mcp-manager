@@ -19,27 +19,18 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
             <Head title="Account settings" />
 
             <header>
-                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                    Account settings
-                </h1>
+                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Account settings</h1>
                 <p className="mt-0.5 text-[13px] text-zinc-500">
                     Manage your profile, password, and linked web SSO identities.
                 </p>
             </header>
 
             <Card title="Profile">
-                <Form
-                    action="/settings/profile"
-                    method="patch"
-                    className="flex max-w-md flex-col gap-4 px-5 pb-5"
-                >
+                <Form action="/settings/profile" method="patch" className="flex max-w-md flex-col gap-4 px-5 pb-5">
                     {({ errors, processing }) => (
                         <>
                             <div>
-                                <label
-                                    htmlFor="name"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
+                                <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                     Name
                                 </label>
                                 <Input id="name" name="name" defaultValue={profile.name} required />
@@ -47,10 +38,7 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                             </div>
 
                             <div>
-                                <label
-                                    htmlFor="email"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
+                                <label htmlFor="email" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                     Email
                                 </label>
                                 <Input
@@ -160,14 +148,9 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                     ) : (
                         <div className="divide-y divide-black/[0.06] rounded-xl border border-black/[0.06]">
                             {identities.map((identity) => (
-                                <div
-                                    key={identity.id}
-                                    className="flex items-center justify-between gap-4 px-4 py-3"
-                                >
+                                <div key={identity.id} className="flex items-center justify-between gap-4 px-4 py-3">
                                     <div>
-                                        <div className="font-medium text-zinc-950">
-                                            {identity.provider}
-                                        </div>
+                                        <div className="font-medium text-zinc-950">{identity.provider}</div>
                                         <div className="text-xs text-zinc-500">
                                             {identity.provider_email ?? identity.provider_subject}
                                         </div>

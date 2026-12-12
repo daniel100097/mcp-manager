@@ -13,13 +13,7 @@ interface Props {
     mcp_url: string;
 }
 
-export default function MachinesConnect({
-    machine,
-    tokens,
-    projects,
-    initial_project_key,
-    mcp_url,
-}: Props) {
+export default function MachinesConnect({ machine, tokens, projects, initial_project_key, mcp_url }: Props) {
     const [agent, setAgent] = useState<string>('claude-code');
     const [projectKey, setProjectKey] = useState<string>(initial_project_key ?? '');
 
@@ -42,8 +36,8 @@ export default function MachinesConnect({
                     Connect agents on {machine.name}
                 </h1>
                 <p className="mt-1 text-[13px] text-zinc-500">
-                    Point your agent at the unified remote MCP endpoint. Any new project key
-                    automatically appears under Projects on first connection.
+                    Point your agent at the unified remote MCP endpoint. Any new project key automatically appears under
+                    Projects on first connection.
                 </p>
             </header>
 
@@ -83,11 +77,7 @@ export default function MachinesConnect({
                             </label>
                             <select
                                 id="project-select"
-                                value={
-                                    projects.some((p) => p.project_key === projectKey)
-                                        ? projectKey
-                                        : ''
-                                }
+                                value={projects.some((p) => p.project_key === projectKey) ? projectKey : ''}
                                 onChange={(e) => setProjectKey(e.target.value)}
                                 className="h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] outline-none"
                             >

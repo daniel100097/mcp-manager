@@ -114,10 +114,7 @@ export default function Dashboard({
     projects,
     mcp_servers,
 }: Props) {
-    const groupedActivity = useMemo(
-        () => groupActivityByLocalDay(recent_activity),
-        [recent_activity],
-    );
+    const groupedActivity = useMemo(() => groupActivityByLocalDay(recent_activity), [recent_activity]);
 
     const togglePause = () => {
         if (gateway_paused) {
@@ -128,19 +125,11 @@ export default function Dashboard({
     };
 
     const toggleMachine = (machine: Machine, next: boolean) => {
-        router.patch(
-            `/machines/${machine.id}`,
-            { is_enabled: next },
-            { preserveScroll: true },
-        );
+        router.patch(`/machines/${machine.id}`, { is_enabled: next }, { preserveScroll: true });
     };
 
     const toggleServer = (server: McpServer, next: boolean) => {
-        router.patch(
-            `/mcp-servers/${server.id}`,
-            { is_enabled: next },
-            { preserveScroll: true },
-        );
+        router.patch(`/mcp-servers/${server.id}`, { is_enabled: next }, { preserveScroll: true });
     };
 
     const setFlowQuery = (nextWindow: string, nextPivot: string) => {
@@ -163,11 +152,7 @@ export default function Dashboard({
                     {gateway_paused && <Badge tone="red">Gateway paused</Badge>}
                 </div>
 
-                <Button
-                    variant={gateway_paused ? 'primary' : 'default'}
-                    size="md"
-                    onClick={togglePause}
-                >
+                <Button variant={gateway_paused ? 'primary' : 'default'} size="md" onClick={togglePause}>
                     {gateway_paused ? (
                         <>
                             <Play className="size-3.5" />
@@ -239,36 +224,28 @@ export default function Dashboard({
                 <Card
                     title="Recent activity"
                     action={
-                        <Link
-                            href="/activity"
-                            className="text-[13px] font-medium text-zinc-500 hover:text-zinc-950"
-                        >
+                        <Link href="/activity" className="text-[13px] font-medium text-zinc-500 hover:text-zinc-950">
                             See all
                         </Link>
                     }
                 >
                     {groupedActivity.length === 0 ? (
                         <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-                            <p className="text-[13.5px] font-medium text-zinc-900">
-                                No agent activity yet
-                            </p>
+                            <p className="text-[13.5px] font-medium text-zinc-900">No agent activity yet</p>
                             <p className="mt-1 max-w-sm text-[13px] text-zinc-500">
-                                Every tool call made through the unified remote MCP endpoint will
-                                appear here grouped by day.
+                                Every tool call made through the unified remote MCP endpoint will appear here grouped by
+                                day.
                             </p>
                         </div>
                     ) : (
                         <div className="flex flex-col gap-4 px-5 pb-5">
                             {groupedActivity.map((group) => (
                                 <div key={group.dayLabel}>
-                                    <div className="mb-2 text-xs font-medium text-zinc-400">
-                                        {group.dayLabel}
-                                    </div>
+                                    <div className="mb-2 text-xs font-medium text-zinc-400">{group.dayLabel}</div>
                                     <div className="divide-y divide-black/[0.05]">
                                         {group.items.map(({ key, lead, count }) => {
                                             const errorText =
-                                                lead.response_summary &&
-                                                typeof lead.response_summary.error === 'string'
+                                                lead.response_summary && typeof lead.response_summary.error === 'string'
                                                     ? lead.response_summary.error
                                                     : null;
                                             return (
@@ -307,17 +284,11 @@ export default function Dashboard({
                                                     </div>
                                                     <div className="shrink-0 text-right text-xs">
                                                         {lead.status === 'denied' ? (
-                                                            <span className="font-medium text-red-600">
-                                                                Denied
-                                                            </span>
+                                                            <span className="font-medium text-red-600">Denied</span>
                                                         ) : lead.status !== 'ok' ? (
-                                                            <span className="font-medium text-red-600">
-                                                                Failed
-                                                            </span>
+                                                            <span className="font-medium text-red-600">Failed</span>
                                                         ) : count > 1 ? (
-                                                            <span className="text-zinc-400">
-                                                                {count} times
-                                                            </span>
+                                                            <span className="text-zinc-400">{count} times</span>
                                                         ) : (
                                                             <span className="text-zinc-400 tabular-nums">
                                                                 {lead.duration_ms} ms
@@ -354,10 +325,7 @@ export default function Dashboard({
                             ) : (
                                 <ul className="flex flex-col gap-2.5">
                                     {machines.map((machine) => (
-                                        <li
-                                            key={machine.id}
-                                            className="flex items-center justify-between gap-3"
-                                        >
+                                        <li key={machine.id} className="flex items-center justify-between gap-3">
                                             <Link
                                                 href={`/machines/${machine.id}`}
                                                 className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-medium text-zinc-900 hover:underline"
@@ -406,10 +374,7 @@ export default function Dashboard({
                             ) : (
                                 <ul className="flex flex-col gap-2.5">
                                     {mcp_servers.map((server) => (
-                                        <li
-                                            key={server.id}
-                                            className="flex items-center justify-between gap-3"
-                                        >
+                                        <li key={server.id} className="flex items-center justify-between gap-3">
                                             <Link
                                                 href={`/mcp-servers/${server.id}`}
                                                 className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-medium text-zinc-900 hover:underline"
@@ -458,10 +423,7 @@ export default function Dashboard({
                             ) : (
                                 <ul className="flex flex-col gap-2.5">
                                     {projects.map((project) => (
-                                        <li
-                                            key={project.id}
-                                            className="flex items-center justify-between gap-3"
-                                        >
+                                        <li key={project.id} className="flex items-center justify-between gap-3">
                                             <Link
                                                 href={`/projects/${project.id}`}
                                                 className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-medium text-zinc-900 hover:underline"

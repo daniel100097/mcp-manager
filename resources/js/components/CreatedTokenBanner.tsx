@@ -34,9 +34,7 @@ export function CreatedTokenBanner({ mcpUrl }: { mcpUrl: string }) {
         >
             <div className="flex flex-col gap-4 px-5 pb-5">
                 <div className="flex flex-wrap items-center gap-2 rounded-xl bg-zinc-950 px-3.5 py-2.5 text-white">
-                    <code className="min-w-0 flex-1 truncate font-mono text-[13px]">
-                        {created.plaintext}
-                    </code>
+                    <code className="min-w-0 flex-1 truncate font-mono text-[13px]">{created.plaintext}</code>
                     <Button size="sm" variant="default" onClick={copyToken}>
                         {copied ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
                         {copied ? 'Copied' : 'Copy token'}

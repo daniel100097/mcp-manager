@@ -34,12 +34,7 @@ interface Props {
     has_oauth_client_secret?: boolean;
 }
 
-export default function McpServersShow({
-    server,
-    tools,
-    credentials,
-    attached_credential,
-}: Props) {
+export default function McpServersShow({ server, tools, credentials, attached_credential }: Props) {
     const [showConfig, setShowConfig] = useState(false);
     const [authMode, setAuthMode] = useState(server.auth_mode);
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
@@ -63,9 +58,7 @@ export default function McpServersShow({
 
     const activeTools = tools.filter((t) => !t.is_removed_upstream);
     const removedTools = tools.filter((t) => t.is_removed_upstream);
-    const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(
-        authMode,
-    );
+    const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
 
     return (
         <AppLayout>
@@ -81,17 +74,11 @@ export default function McpServersShow({
                         MCP Servers
                     </Link>
                     <div className="flex flex-wrap items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                            {server.name}
-                        </h1>
+                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{server.name}</h1>
                         <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
                         <Badge
                             tone={
-                                server.sync_status === 'ok'
-                                    ? 'green'
-                                    : server.sync_status === 'error'
-                                      ? 'red'
-                                      : 'amber'
+                                server.sync_status === 'ok' ? 'green' : server.sync_status === 'error' ? 'red' : 'amber'
                             }
                         >
                             {server.sync_status.replace('_', ' ')}
@@ -100,9 +87,7 @@ export default function McpServersShow({
                             <Badge tone="neutral">MCP {server.detected_protocol_version}</Badge>
                         )}
                     </div>
-                    <p className="mt-1 truncate font-mono text-xs text-zinc-500">
-                        {server.endpoint_url}
-                    </p>
+                    <p className="mt-1 truncate font-mono text-xs text-zinc-500">{server.endpoint_url}</p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -112,9 +97,7 @@ export default function McpServersShow({
                             onClick={() => router.post(`/mcp-servers/${server.id}/oauth/redirect`)}
                         >
                             <ExternalLink className="size-3.5" />
-                            {attached_credential?.oauth_status === 'connected'
-                                ? 'Reconnect OAuth'
-                                : 'Connect OAuth'}
+                            {attached_credential?.oauth_status === 'connected' ? 'Reconnect OAuth' : 'Connect OAuth'}
                         </Button>
                     )}
                     <Button onClick={syncNow}>
@@ -125,11 +108,7 @@ export default function McpServersShow({
                         <Settings2 className="size-3.5" />
                         {showConfig ? 'Hide settings' : 'Settings'}
                     </Button>
-                    <ToggleSwitch
-                        checked={server.is_enabled}
-                        onChange={toggleServer}
-                        label={`Enable ${server.name}`}
-                    />
+                    <ToggleSwitch checked={server.is_enabled} onChange={toggleServer} label={`Enable ${server.name}`} />
                 </div>
             </header>
 
@@ -145,29 +124,20 @@ export default function McpServersShow({
                     <div className="mt-1 flex items-center gap-2 text-sm font-medium text-zinc-950">
                         <span>{server.auth_mode.replace('_', ' ')}</span>
                         {attached_credential?.oauth_status && (
-                            <Badge
-                                tone={
-                                    attached_credential.oauth_status === 'connected'
-                                        ? 'green'
-                                        : 'amber'
-                                }
-                            >
+                            <Badge tone={attached_credential.oauth_status === 'connected' ? 'green' : 'amber'}>
                                 {attached_credential.oauth_status}
                             </Badge>
                         )}
                     </div>
                     {attached_credential && (
-                        <div className="mt-0.5 text-xs text-zinc-500">
-                            {attached_credential.name}
-                        </div>
+                        <div className="mt-0.5 text-xs text-zinc-500">{attached_credential.name}</div>
                     )}
                 </div>
 
                 <div className="rounded-2xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
                     <div className="text-xs text-zinc-400">Discovered tools</div>
                     <div className="mt-1 text-sm font-medium text-zinc-950">
-                        {activeTools.filter((t) => t.is_enabled).length} enabled of{' '}
-                        {activeTools.length}
+                        {activeTools.filter((t) => t.is_enabled).length} enabled of {activeTools.length}
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-500">
                         {removedTools.length > 0
@@ -181,9 +151,7 @@ export default function McpServersShow({
                     <div className="mt-1 text-sm font-medium text-zinc-950">
                         {formatRelativeTime(server.last_synced_at)}
                     </div>
-                    <div className="mt-0.5 text-xs text-zinc-500">
-                        Timeout: {server.timeout_ms ?? 30000} ms
-                    </div>
+                    <div className="mt-0.5 text-xs text-zinc-500">Timeout: {server.timeout_ms ?? 30000} ms</div>
                 </div>
             </div>
 
@@ -268,9 +236,7 @@ export default function McpServersShow({
                                         defaultValue={server.default_new_tools_mode ?? 'enable_all'}
                                     >
                                         <option value="enable_all">Enable all</option>
-                                        <option value="read_only_hint_only">
-                                            Read-only hinted only
-                                        </option>
+                                        <option value="read_only_hint_only">Read-only hinted only</option>
                                         <option value="disable_all">Disable all</option>
                                     </Select>
                                 </div>
@@ -280,11 +246,7 @@ export default function McpServersShow({
                                         <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                             Static secret credential
                                         </label>
-                                        <Select
-                                            name="credential_id"
-                                            defaultValue={server.credential_id ?? ''}
-                                            required
-                                        >
+                                        <Select name="credential_id" defaultValue={server.credential_id ?? ''} required>
                                             <option value="">Select a credential…</option>
                                             {credentials.map((cred) => (
                                                 <option key={cred.id} value={cred.id}>
@@ -304,9 +266,7 @@ export default function McpServersShow({
                                             </label>
                                             <Input
                                                 name="header_name"
-                                                defaultValue={
-                                                    server.auth_injection_config?.header_name ?? ''
-                                                }
+                                                defaultValue={server.auth_injection_config?.header_name ?? ''}
                                                 required
                                             />
                                             <FieldError message={errors.header_name} />
@@ -317,9 +277,7 @@ export default function McpServersShow({
                                             </label>
                                             <Input
                                                 name="scheme"
-                                                defaultValue={
-                                                    server.auth_injection_config?.scheme ?? ''
-                                                }
+                                                defaultValue={server.auth_injection_config?.scheme ?? ''}
                                             />
                                         </div>
                                     </>
@@ -332,9 +290,7 @@ export default function McpServersShow({
                                         </label>
                                         <Input
                                             name="query_param"
-                                            defaultValue={
-                                                server.auth_injection_config?.query_param ?? ''
-                                            }
+                                            defaultValue={server.auth_injection_config?.query_param ?? ''}
                                             required
                                         />
                                         <FieldError message={errors.query_param} />
@@ -347,10 +303,7 @@ export default function McpServersShow({
                                             <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
                                                 Pre-registered Client ID (optional)
                                             </label>
-                                            <Input
-                                                name="oauth_client_id"
-                                                placeholder="Leave blank for CIMD / DCR"
-                                            />
+                                            <Input name="oauth_client_id" placeholder="Leave blank for CIMD / DCR" />
                                             <FieldError message={errors.oauth_client_id} />
                                         </div>
                                         <div>
@@ -376,11 +329,8 @@ export default function McpServersShow({
                                         rows={2}
                                         defaultValue={
                                             server.auth_injection_config?.extra_headers &&
-                                            Object.keys(server.auth_injection_config.extra_headers)
-                                                .length > 0
-                                                ? JSON.stringify(
-                                                      server.auth_injection_config.extra_headers,
-                                                  )
+                                            Object.keys(server.auth_injection_config.extra_headers).length > 0
+                                                ? JSON.stringify(server.auth_injection_config.extra_headers)
                                                 : ''
                                         }
                                         placeholder='{"X-Workspace-Id": "acme"}'
@@ -406,12 +356,9 @@ export default function McpServersShow({
             >
                 {tools.length === 0 ? (
                     <div className="px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">
-                            No tools synced yet
-                        </p>
+                        <p className="text-[13.5px] font-medium text-zinc-900">No tools synced yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
-                            Click <strong>Sync tools</strong> to discover tools from this upstream
-                            MCP server.
+                            Click <strong>Sync tools</strong> to discover tools from this upstream MCP server.
                         </p>
                     </div>
                 ) : (
@@ -431,17 +378,11 @@ export default function McpServersShow({
                                         <span className="font-mono text-[11px] text-zinc-400">
                                             ({tool.upstream_name})
                                         </span>
-                                        {tool.read_only_hint && (
-                                            <Badge tone="neutral">read-only hint</Badge>
-                                        )}
-                                        {tool.is_removed_upstream && (
-                                            <Badge tone="red">Removed upstream</Badge>
-                                        )}
+                                        {tool.read_only_hint && <Badge tone="neutral">read-only hint</Badge>}
+                                        {tool.is_removed_upstream && <Badge tone="red">Removed upstream</Badge>}
                                     </div>
                                     {tool.description && (
-                                        <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">
-                                            {tool.description}
-                                        </p>
+                                        <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{tool.description}</p>
                                     )}
                                 </div>
 

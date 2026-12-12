@@ -10,12 +10,10 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
             <Head title="Projects" />
 
             <header>
-                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                    Projects
-                </h1>
+                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Projects</h1>
                 <p className="mt-0.5 text-[13px] text-zinc-500">
-                    Project keys follow you across machines. Pre-create them here or let them
-                    auto-appear on first MCP connection.
+                    Project keys follow you across machines. Pre-create them here or let them auto-appear on first MCP
+                    connection.
                 </p>
             </header>
 
@@ -35,12 +33,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                 >
                                     Project name
                                 </label>
-                                <Input
-                                    id="project-name"
-                                    name="name"
-                                    placeholder="Acme API"
-                                    required
-                                />
+                                <Input id="project-name" name="name" placeholder="Acme API" required />
                                 <FieldError message={errors.name} />
                             </div>
                             <div>
@@ -50,12 +43,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                 >
                                     Project key
                                 </label>
-                                <Input
-                                    id="project-key"
-                                    name="project_key"
-                                    placeholder="acme-api"
-                                    required
-                                />
+                                <Input id="project-key" name="project_key" placeholder="acme-api" required />
                                 <FieldError message={errors.project_key} />
                             </div>
                             <Button type="submit" variant="primary" disabled={processing}>

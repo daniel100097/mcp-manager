@@ -2,11 +2,13 @@ name: CI
 
 on:
     push:
-        branches: [main, master, 0.x]
+        branches: [main, master, laravel-rust]
+        tags: ['v*']
     pull_request:
 
 permissions:
     contents: read
+    packages: write
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
@@ -16,27 +18,14 @@ jobs:
     rust:
         name: Rust
         runs-on: ubuntu-latest
-        services:
-            postgres:
-                image: postgres:18-alpine
-                env:
-                    POSTGRES_PASSWORD: password
-                    POSTGRES_DB: laravel
-                ports:
-                    - 5432:5432
-                options: >-
-                    --health-cmd "pg_isready -U postgres"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 10
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
-            # Override .cargo/config.toml's shared local build-dir for rust-cache...
+            # Override .cargo/config.toml's shared local build-dir for rust-cache.
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
+            DB_CONNECTION: sqlite
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@v4
 
             - uses: dtolnay/rust-toolchain@stable
               with:
@@ -59,9 +48,9 @@ jobs:
         name: Frontend
         runs-on: ubuntu-latest
         steps:
-            - uses: actions/checkout@v7
+            - uses: actions/checkout@v4
 
-            - uses: actions/setup-node@v7
+            - uses: actions/setup-node@v4
               with:
                   node-version: 24
                   cache: npm
@@ -77,3 +66,44 @@ jobs:
 
             - name: Build assets
               run: npm run build
+
+    docker:
+        name: Docker
+        needs: [rust, frontend]
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: docker/setup-buildx-action@v3
+
+            - name: Log in to GitHub Container Registry
+              if: github.event_name != 'pull_request'
+              uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Extract Docker metadata
+              id: meta
+              uses: docker/metadata-action@v5
+              with:
+                  images: ghcr.io/${{ github.repository }}
+                  tags: |
+                      type=ref,event=branch
+                      type=ref,event=pr
+                      type=semver,pattern={{version}}
+                      type=semver,pattern={{major}}.{{minor}}
+                      type=sha,prefix=sha-
+                      type=raw,value=latest,enable={{is_default_branch}}
+
+            - name: Build and push Docker image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: ./Dockerfile
+                  push: ${{ github.event_name != 'pull_request' }}
+                  tags: ${{ steps.meta.outputs.tags }}
+                  labels: ${{ steps.meta.outputs.labels }}
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max

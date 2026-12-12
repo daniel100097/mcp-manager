@@ -1,16 +1,5 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import {
-    Activity,
-    Code2,
-    FolderKanban,
-    Home,
-    KeyRound,
-    Laptop,
-    LogOut,
-    Plug,
-    Settings,
-    Shield,
-} from 'lucide-react';
+import { Activity, Code2, FolderKanban, Home, KeyRound, Laptop, LogOut, Plug, Settings, Shield } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { SharedProps } from '../types';
 
@@ -25,25 +14,14 @@ export function BrandMark() {
     return (
         <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-ink text-white shadow-xs">
             <svg viewBox="0 0 24 24" fill="none" className="size-4.5" aria-hidden="true">
-                <path
-                    d="M5 7v5a7 7 0 0 0 14 0V7"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                />
+                <path d="M5 7v5a7 7 0 0 0 14 0V7" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
                 <circle cx="12" cy="12" r="2.75" fill="currentColor" />
             </svg>
         </span>
     );
 }
 
-export default function AppLayout({
-    children,
-    wide = false,
-}: {
-    children: ReactNode;
-    wide?: boolean;
-}) {
+export default function AppLayout({ children, wide = false }: { children: ReactNode; wide?: boolean }) {
     const page = usePage<SharedProps>();
     const { auth, counts, status } = page.props;
     const flash = page.flash as Record<string, unknown>;
@@ -93,9 +71,7 @@ export default function AppLayout({
                 <Link href="/" className="mb-5 flex items-center gap-2.5 px-2">
                     <BrandMark />
                     <div className="min-w-0">
-                        <div className="truncate text-[14px] leading-4 font-semibold text-zinc-950">
-                            mcp-manager
-                        </div>
+                        <div className="truncate text-[14px] leading-4 font-semibold text-zinc-950">mcp-manager</div>
                         <div className="mt-0.5 truncate text-[12px] text-zinc-400">{subtitle}</div>
                     </div>
                 </Link>
@@ -124,11 +100,7 @@ export default function AppLayout({
                                             : 'text-zinc-600 hover:bg-black/[0.03] hover:text-zinc-950'
                                     }`}
                                 >
-                                    <span
-                                        className={
-                                            isActive(item.href) ? 'text-zinc-950' : 'text-zinc-400'
-                                        }
-                                    >
+                                    <span className={isActive(item.href) ? 'text-zinc-950' : 'text-zinc-400'}>
                                         {item.icon}
                                     </span>
                                     {item.label}
@@ -138,9 +110,7 @@ export default function AppLayout({
                     </div>
 
                     <div className="flex flex-col gap-0.5">
-                        <div className="mb-1 px-2.5 text-[11.5px] font-medium text-zinc-400">
-                            What agents use
-                        </div>
+                        <div className="mb-1 px-2.5 text-[11.5px] font-medium text-zinc-400">What agents use</div>
                         {toolsNav.map((item) =>
                             item.disabled ? (
                                 <span
@@ -163,11 +133,7 @@ export default function AppLayout({
                                             : 'text-zinc-600 hover:bg-black/[0.03] hover:text-zinc-950'
                                     }`}
                                 >
-                                    <span
-                                        className={
-                                            isActive(item.href) ? 'text-zinc-950' : 'text-zinc-400'
-                                        }
-                                    >
+                                    <span className={isActive(item.href) ? 'text-zinc-950' : 'text-zinc-400'}>
                                         {item.icon}
                                     </span>
                                     {item.label}

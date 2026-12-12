@@ -43,9 +43,7 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
         router.get('/activity', next, { preserveScroll: true, replace: true });
     };
 
-    const hasFilters = Object.values(filters).some(
-        (v) => v !== null && v !== undefined && String(v) !== '',
-    );
+    const hasFilters = Object.values(filters).some((v) => v !== null && v !== undefined && String(v) !== '');
 
     return (
         <AppLayout wide>
@@ -53,9 +51,7 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
 
             <header className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                        Activity
-                    </h1>
+                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Activity</h1>
                     <p className="mt-0.5 text-[13px] text-zinc-500">
                         Complete audit trail of every MCP gateway call, denial, and Web Tester run.
                     </p>
@@ -79,20 +75,14 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
                         <option value="30">Last 30 days</option>
                     </Select>
 
-                    <Select
-                        value={filters.source ?? ''}
-                        onChange={(e) => updateFilter('source', e.target.value)}
-                    >
+                    <Select value={filters.source ?? ''} onChange={(e) => updateFilter('source', e.target.value)}>
                         <option value="">All sources</option>
                         <option value="mcp_gateway">MCP Gateway</option>
                         <option value="web_playground">Web Tester</option>
                         <option value="staged_upload">Staged Upload</option>
                     </Select>
 
-                    <Select
-                        value={filters.status ?? ''}
-                        onChange={(e) => updateFilter('status', e.target.value)}
-                    >
+                    <Select value={filters.status ?? ''} onChange={(e) => updateFilter('status', e.target.value)}>
                         <option value="">All statuses</option>
                         <option value="ok">OK</option>
                         <option value="denied">Denied</option>
@@ -125,10 +115,7 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
                         ))}
                     </Select>
 
-                    <Select
-                        value={filters.server ?? ''}
-                        onChange={(e) => updateFilter('server', e.target.value)}
-                    >
+                    <Select value={filters.server ?? ''} onChange={(e) => updateFilter('server', e.target.value)}>
                         <option value="">All MCP servers</option>
                         {servers.map((s) => (
                             <option key={s.id} value={s.slug}>
@@ -164,12 +151,9 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
             <Card title={`Events (${logs.length})`}>
                 {logs.length === 0 ? (
                     <div className="px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">
-                            No matching activity logs
-                        </p>
+                        <p className="text-[13.5px] font-medium text-zinc-900">No matching activity logs</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
-                            Tool calls and gateway requests will show up here with redacted payloads
-                            and latency.
+                            Tool calls and gateway requests will show up here with redacted payloads and latency.
                         </p>
                     </div>
                 ) : (
@@ -186,12 +170,8 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
                                         <span className="font-mono text-[13px] font-medium text-zinc-950">
                                             {log.tool_name ?? log.mcp_method}
                                         </span>
-                                        {log.server_slug && (
-                                            <Badge tone="neutral">{log.server_slug}</Badge>
-                                        )}
-                                        <span className="text-xs text-zinc-400">
-                                            {log.source.replace('_', ' ')}
-                                        </span>
+                                        {log.server_slug && <Badge tone="neutral">{log.server_slug}</Badge>}
+                                        <span className="text-xs text-zinc-400">{log.source.replace('_', ' ')}</span>
                                     </div>
                                     <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-zinc-500">
                                         <span>Agent: {log.agent_slug ?? 'unknown'}</span>
