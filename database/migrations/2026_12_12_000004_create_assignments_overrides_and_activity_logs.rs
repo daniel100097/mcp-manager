@@ -28,6 +28,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 .references("mcp_servers", ["id", "user_id"])
                 .cascade_on_delete();
             table
+                .foreign(["custom_tool_id", "user_id"])
+                .references("custom_tools", ["id", "user_id"])
+                .cascade_on_delete();
+            table
                 .foreign(["machine_id", "user_id"])
                 .references("machines", ["id", "user_id"])
                 .cascade_on_delete();

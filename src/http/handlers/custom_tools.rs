@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 use crate::actions::tool_executions::reject_external_schema_refs;
 use crate::models::{
-    CREDENTIAL_KIND_STATIC_SECRET, Credential, CustomTool, CustomToolCredential, CustomToolPolicy, HostAllowlist, User,
-    extract_upload_fields, normalize_allowed_hosts, normalize_credential_alias, normalize_custom_tool_slug,
+    CREDENTIAL_KIND_STATIC_SECRET, Credential, CustomTool, CustomToolCredential, CustomToolPolicy, HostAllowlist,
+    McpAssignment, User, extract_upload_fields, normalize_allowed_hosts, normalize_credential_alias,
+    normalize_custom_tool_slug,
 };
 
 #[derive(Debug, Deserialize)]
@@ -58,7 +59,7 @@ struct UpdateCustomToolPayload {
 }
 
 fn default_timeout_ms() -> i32 {
-    10_000
+    15_000
 }
 
 fn default_memory_mb() -> i32 {
@@ -395,7 +396,21 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, custom_tool: Cust
     user.authorize(CustomToolPolicy::delete, &custom_tool).await?;
 
     let name = custom_tool.name.clone();
-    custom_tool.delete().await?;
+    let tool_id = custom_tool.id;
+    let user_id = user.id;
+
+    db::transaction(async |_tx| {
+        let assignments = McpAssignment::query()
+            .filter(McpAssignment::user_id.eq(user_id) & McpAssignment::custom_tool_id.eq(tool_id))
+            .get()
+            .await?;
+        for assignment in assignments {
+            assignment.delete().await?;
+        }
+        custom_tool.delete().await?;
+        Ok(())
+    })
+    .await?;
 
     inertia::flash("toast", format!("Custom tool \"{name}\" deleted."))?;
     Ok(redirect!(index))

@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
+use url::Url;
 
 use crate::actions::tool_executions::{reject_external_schema_refs, validate_arguments_against_schema};
 use crate::config::services::PlatformConfig;
@@ -27,7 +28,20 @@ const MAX_PER_USER_JS_CONCURRENCY: usize = 4;
 const MAX_FETCH_CALLS_PER_INVOCATION: usize = 10;
 const MAX_FETCH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONSOLE_RAW_BYTES: usize = 16 * 1024;
-const FORBIDDEN_JS_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
+const MAX_BASIC_AUTH_HANDLES: usize = 16;
+const MAX_BASIC_AUTH_USERNAME_BYTES: usize = 256;
+const MAX_UPLOAD_IDS_PER_CALL: usize = 10;
+const MIN_SCRUB_SECRET_LEN: usize = 6;
+const FORBIDDEN_JS_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "proxy-authorization",
+    "te",
+    "upgrade",
+    "expect",
+];
 
 #[derive(Debug, Error)]
 pub enum JsToolError {
@@ -113,10 +127,13 @@ struct MultipartFieldPayload {
 
 struct HostState {
     deadline: Instant,
-    allow_private_for_test: bool,
+    timed_out: bool,
+    allow_test_loopback: bool,
     tool_allowed_hosts: Vec<String>,
     alias_to_handle: HashMap<String, String>,
     handle_to_secret: HashMap<String, ResolvedSecret>,
+    basic_auth_cache: HashMap<(String, String), String>,
+    scrub_patterns: Vec<String>,
     resolved_uploads: HashMap<String, ResolvedUploadFile>,
     consumed_uploads: HashSet<String>,
     fetch_count: usize,
@@ -128,35 +145,87 @@ impl HostState {
         self.handle_to_secret.keys().any(|handle| text.contains(handle))
     }
 
+    fn contains_any_secret_value(&self, text: &str) -> bool {
+        self.scrub_patterns.iter().any(|pat| text.contains(pat))
+    }
+
     fn register_basic_auth(&mut self, username: &str, secret_handle: &str) -> Result<String, String> {
+        if username.len() > MAX_BASIC_AUTH_USERNAME_BYTES {
+            return Err(format!(
+                "ctx.basicAuth() username may not exceed {MAX_BASIC_AUTH_USERNAME_BYTES} bytes"
+            ));
+        }
+        if username.contains(':') || username.contains('\r') || username.contains('\n') {
+            return Err("ctx.basicAuth() username may not contain `:`, CR, or LF".to_owned());
+        }
+        if self.contains_any_sentinel(username) {
+            return Err("ctx.basicAuth() username may not contain secret handles".to_owned());
+        }
+
+        let cache_key = (username.to_owned(), secret_handle.to_owned());
+        if let Some(existing) = self.basic_auth_cache.get(&cache_key) {
+            return Ok(existing.clone());
+        }
+        if self.basic_auth_cache.len() >= MAX_BASIC_AUTH_HANDLES {
+            return Err(format!(
+                "Maximum of {MAX_BASIC_AUTH_HANDLES} distinct ctx.basicAuth() handles per invocation exceeded"
+            ));
+        }
+
         let Some(secret) = self.handle_to_secret.get(secret_handle).cloned() else {
             return Err("Unknown secret handle passed to ctx.basicAuth()".to_owned());
         };
         let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{}", secret.plaintext));
+        let header_value = format!("Basic {encoded}");
         let new_handle = generate_sentinel("BASIC", self.handle_to_secret.len());
         self.handle_to_secret.insert(
             new_handle.clone(),
             ResolvedSecret {
-                plaintext: format!("Basic {encoded}"),
+                plaintext: header_value.clone(),
                 allowed_hosts: secret.allowed_hosts,
             },
         );
+        self.basic_auth_cache.insert(cache_key, new_handle.clone());
+        self.add_scrub_patterns(&header_value);
+        self.add_scrub_patterns(&encoded);
         Ok(new_handle)
     }
 
-    fn all_plaintexts_for_scrubbing(&self) -> Vec<String> {
-        let mut secrets = Vec::new();
-        for entry in self.handle_to_secret.values() {
-            if !entry.plaintext.is_empty() {
-                secrets.push(entry.plaintext.clone());
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&entry.plaintext);
-                if b64.len() >= 8 {
-                    secrets.push(b64);
-                }
+    fn add_scrub_patterns(&mut self, secret: &str) {
+        for pat in derive_secret_variants(secret) {
+            if !self.scrub_patterns.contains(&pat) {
+                self.scrub_patterns.push(pat);
             }
         }
-        secrets
     }
+}
+
+fn derive_secret_variants(secret: &str) -> Vec<String> {
+    if secret.len() < MIN_SCRUB_SECRET_LEN {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    let mut push = |s: String| {
+        if s.len() >= MIN_SCRUB_SECRET_LEN && seen.insert(s.clone()) {
+            out.push(s);
+        }
+    };
+
+    push(secret.to_owned());
+    push(base64::engine::general_purpose::STANDARD.encode(secret));
+
+    let url_encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+    push(url_encoded);
+
+    if let Ok(json_quoted) = serde_json::to_string(secret)
+        && json_quoted.len() >= 2
+    {
+        push(json_quoted[1..json_quoted.len() - 1].to_owned());
+    }
+
+    out
 }
 
 fn generate_sentinel(kind: &str, idx: usize) -> String {
@@ -168,30 +237,27 @@ fn generate_sentinel(kind: &str, idx: usize) -> String {
     format!("__MCPM_{kind}_{idx}_{}__", hex::encode(bytes))
 }
 
-fn collect_upload_ids_from_args(args: &Map<String, Value>) -> Vec<String> {
-    let mut ids = Vec::new();
-    fn visit(val: &Value, ids: &mut Vec<String>) {
-        match val {
-            Value::String(s) if s.starts_with("upl_") && s.len() <= 40 => {
-                if !ids.contains(s) {
-                    ids.push(s.clone());
-                }
-            }
-            Value::Array(arr) => {
-                for v in arr {
-                    visit(v, ids);
-                }
-            }
-            Value::Object(map) => {
-                for v in map.values() {
-                    visit(v, ids);
-                }
-            }
-            _ => {}
-        }
+/// Collects staged upload IDs ONLY from fields marked `"x-mcp-upload": true`,
+/// bounded to `MAX_UPLOAD_IDS_PER_CALL` with O(1) deduplication.
+fn collect_upload_ids_from_args(tool: &CustomTool, args: &Map<String, Value>) -> Vec<String> {
+    let upload_fields = tool.upload_fields();
+    if upload_fields.is_empty() {
+        return Vec::new();
     }
-    for v in args.values() {
-        visit(v, &mut ids);
+
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for field in upload_fields {
+        if ids.len() >= MAX_UPLOAD_IDS_PER_CALL {
+            break;
+        }
+        if let Some(Value::String(s)) = args.get(&field)
+            && s.starts_with("upl_")
+            && s.len() <= 40
+            && seen.insert(s.clone())
+        {
+            ids.push(s.clone());
+        }
     }
     ids
 }
@@ -199,7 +265,7 @@ fn collect_upload_ids_from_args(args: &Map<String, Value>) -> Vec<String> {
 fn scrub_string(input: &str, secrets: &[String]) -> String {
     let mut out = input.to_owned();
     for s in secrets {
-        if !s.is_empty() {
+        if s.len() >= MIN_SCRUB_SECRET_LEN {
             out = out.replace(s, "[REDACTED]");
         }
     }
@@ -213,7 +279,7 @@ fn scrub_json(val: Value, secrets: &[String]) -> Value {
         Value::Object(map) => {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map {
-                out.insert(k, scrub_json(v, secrets));
+                out.insert(scrub_string(&k, secrets), scrub_json(v, secrets));
             }
             Value::Object(out)
         }
@@ -221,30 +287,64 @@ fn scrub_json(val: Value, secrets: &[String]) -> Value {
     }
 }
 
+fn is_loopback_host(url: &Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1" | "::1" | "[::1]"))
+}
+
+/// Matches a URL against an `allowed_hosts` list for custom JS `ctx.fetch()`.
+/// Production NEVER allows HTTP or private/IP hosts (`allow_test_loopback` is strictly limited
+/// to `APP_ENV=testing` + `ALLOW_PRIVATE_UPSTREAM_URLS=true` and ONLY relaxes loopback `http://127.0.0.1`).
+fn url_matches_js_allowed_hosts(url: &Url, allowed_hosts: &[String], allow_test_loopback: bool) -> bool {
+    if allowed_hosts.is_empty() {
+        return false;
+    }
+
+    if allow_test_loopback && url.scheme() == "http" && is_loopback_host(url) {
+        let host_str = url.host_str().unwrap_or("").to_ascii_lowercase();
+        let port = url.port();
+        return allowed_hosts.iter().any(|entry| {
+            let entry = entry.trim().to_ascii_lowercase();
+            if entry == host_str {
+                true
+            } else if let Some(p) = port {
+                entry == format!("{host_str}:{p}")
+            } else {
+                false
+            }
+        });
+    }
+
+    url_matches_allowed_hosts(url, allowed_hosts)
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Executes a `CustomTool` in an isolated `rquickjs` 0.15 VM with strict SSRF & host allowlist enforcement.
 pub async fn execute_custom_tool(
     tool: &CustomTool,
     args: Map<String, Value>,
 ) -> Result<JsToolExecutionResult, JsToolError> {
-    let allow_private = laravel::config()
-        .section::<PlatformConfig>()
-        .allow_private_upstream_urls;
-    execute_custom_tool_inner(tool, args, allow_private).await
-}
-
-/// Test-only helper allowing `ctx.fetch` to reach a local mock HTTP server on `127.0.0.1`
-/// while preserving all secret-handle, host-matching, and multipart-streaming checks.
-pub async fn execute_custom_tool_for_test(
-    tool: &CustomTool,
-    args: Map<String, Value>,
-) -> Result<JsToolExecutionResult, JsToolError> {
-    execute_custom_tool_inner(tool, args, true).await
+    let cfg = laravel::config();
+    // SPEC §10.4: `ALLOW_PRIVATE_UPSTREAM_URLS` is NEVER enabled for custom JS `ctx.fetch` in production.
+    // Only in `APP_ENV=testing` does it permit loopback HTTP mocks while preserving every allowlist rule.
+    let allow_test_loopback =
+        cfg.app.env.as_str() == "testing" && cfg.section::<PlatformConfig>().allow_private_upstream_urls;
+    execute_custom_tool_inner(tool, args, allow_test_loopback).await
 }
 
 async fn execute_custom_tool_inner(
     tool: &CustomTool,
     args: Map<String, Value>,
-    allow_private_for_test: bool,
+    allow_test_loopback: bool,
 ) -> Result<JsToolExecutionResult, JsToolError> {
     let started = Instant::now();
 
@@ -263,7 +363,7 @@ async fn execute_custom_tool_inner(
         .await
         .map_err(|e| JsToolError::Internal(e.to_string()))?;
 
-    if !bindings.is_empty() && tool.allowed_hosts.is_empty() && !allow_private_for_test {
+    if !bindings.is_empty() && tool.allowed_hosts.is_empty() {
         return Err(JsToolError::ConfigError(
             "Custom tools with bound credentials must declare at least one allowed host.".to_owned(),
         ));
@@ -271,6 +371,7 @@ async fn execute_custom_tool_inner(
 
     let mut alias_to_handle: HashMap<String, String> = HashMap::new();
     let mut handle_to_secret: HashMap<String, ResolvedSecret> = HashMap::new();
+    let mut scrub_patterns: Vec<String> = Vec::new();
 
     for (idx, binding) in bindings.iter().enumerate() {
         let Some(cred) =
@@ -284,29 +385,31 @@ async fn execute_custom_tool_inner(
             )));
         };
 
-        if cred.allowed_hosts.is_empty() && !allow_private_for_test {
+        if cred.kind != CREDENTIAL_KIND_STATIC_SECRET {
+            return Err(JsToolError::ConfigError(format!(
+                "Credential `{}` is not a static secret; only static credentials can be bound to custom tools.",
+                cred.name
+            )));
+        }
+
+        if cred.allowed_hosts.is_empty() {
             return Err(JsToolError::ConfigError(format!(
                 "Bound credential `{}` must define non-empty allowed_hosts before use in custom JS tools.",
                 cred.name
             )));
         }
 
-        let plaintext = if cred.kind == CREDENTIAL_KIND_STATIC_SECRET {
-            cred.secret_payload
-                .static_secret_value()
-                .ok_or_else(|| JsToolError::ConfigError(format!("Credential `{}` has no secret value.", cred.name)))?
-                .to_owned()
-        } else {
-            // OAuth2 credentials store access token inside StoredCredentials.
-            use oauth2::TokenResponse;
-            cred.secret_payload
-                .stored_oauth()
-                .and_then(|s| s.token_response.as_ref())
-                .map(|t| t.access_token().secret().to_owned())
-                .ok_or_else(|| {
-                    JsToolError::ConfigError(format!("OAuth credential `{}` is not connected.", cred.name))
-                })?
-        };
+        let plaintext = cred
+            .secret_payload
+            .static_secret_value()
+            .ok_or_else(|| JsToolError::ConfigError(format!("Credential `{}` has no secret value.", cred.name)))?
+            .to_owned();
+
+        for pat in derive_secret_variants(&plaintext) {
+            if !scrub_patterns.contains(&pat) {
+                scrub_patterns.push(pat);
+            }
+        }
 
         let sentinel = generate_sentinel("SECRET", idx);
         alias_to_handle.insert(binding.alias.clone(), sentinel.clone());
@@ -320,7 +423,7 @@ async fn execute_custom_tool_inner(
     }
 
     // Resolve & validate staged upload IDs scoped to `user_id` BEFORE starting QuickJS!
-    let candidate_upload_ids = collect_upload_ids_from_args(&args);
+    let candidate_upload_ids = collect_upload_ids_from_args(tool, &args);
     let resolved_uploads = staged_uploads::resolve_uploads_for_user(tool.user_id, &candidate_upload_ids)
         .await
         .map_err(|e| JsToolError::Internal(e.to_string()))?;
@@ -353,10 +456,13 @@ async fn execute_custom_tool_inner(
 
         let state = Arc::new(Mutex::new(HostState {
             deadline,
-            allow_private_for_test,
+            timed_out: false,
+            allow_test_loopback,
             tool_allowed_hosts,
             alias_to_handle,
             handle_to_secret,
+            basic_auth_cache: HashMap::new(),
+            scrub_patterns,
             resolved_uploads,
             consumed_uploads: HashSet::new(),
             fetch_count: 0,
@@ -374,18 +480,23 @@ async fn execute_custom_tool_inner(
         );
 
         let guard = state.lock().unwrap_or_else(|e| e.into_inner());
-        let secrets = guard.all_plaintexts_for_scrubbing();
+        let secrets = guard.scrub_patterns.clone();
         let consumed: Vec<String> = guard.consumed_uploads.iter().cloned().collect();
+        let timed_out = guard.timed_out;
         let console_out = if guard.console_buf.is_empty() {
             None
         } else {
             Some(scrub_string(&guard.console_buf, &secrets))
         };
 
-        let scrubbed_result = match run_result {
-            Ok(val) => Ok(scrub_json(val, &secrets)),
-            Err(JsToolError::Runtime(msg)) => Err(JsToolError::Runtime(scrub_string(&msg, &secrets))),
-            Err(other) => Err(other),
+        let scrubbed_result = if timed_out {
+            Err(JsToolError::Timeout(timeout_ms))
+        } else {
+            match run_result {
+                Ok(val) => Ok(scrub_json(val, &secrets)),
+                Err(JsToolError::Runtime(msg)) => Err(JsToolError::Runtime(scrub_string(&msg, &secrets))),
+                Err(other) => Err(other),
+            }
         };
 
         (scrubbed_result, console_out, consumed)
@@ -430,15 +541,17 @@ fn run_quickjs_sandbox(
     let raw_outcome: Result<String, JsToolError> = context.with(|ctx| {
         let globals = ctx.globals();
 
-        // Host function: __mcpm_log(level, msg)
+        // Host function: __mcpm_log(level, msg) — scrubs BEFORE byte-capped append so secrets cannot split at 16 KB.
         let log_state = state.clone();
         let log_fn = Function::new(ctx.clone(), move |level: String, msg: String| {
             let mut guard = log_state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.console_buf.len() < MAX_CONSOLE_RAW_BYTES {
+                let raw_line = format!("[{level}] {msg}\n");
+                let scrubbed_line = scrub_string(&raw_line, &guard.scrub_patterns);
                 let remaining = MAX_CONSOLE_RAW_BYTES - guard.console_buf.len();
-                let line = format!("[{level}] {msg}\n");
-                let take = line.chars().take(remaining).collect::<String>();
-                guard.console_buf.push_str(&take);
+                guard
+                    .console_buf
+                    .push_str(truncate_utf8_bytes(&scrubbed_line, remaining));
             }
         })
         .map_err(|e| JsToolError::Runtime(e.to_string()))?;
@@ -571,18 +684,23 @@ fn run_quickjs_sandbox(
             .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?;
 
         // Declare and evaluate user's ES module (`export default async function (args, ctx) { ... }`).
+        let map_eval_err = |e: rquickjs::CaughtError<'_>| {
+            if Instant::now() >= deadline {
+                JsToolError::Timeout(timeout_ms)
+            } else {
+                JsToolError::Runtime(format_caught_error(e))
+            }
+        };
+
         let (module, mod_promise) = Module::declare(ctx.clone(), "tool.mjs", code)
             .catch(&ctx)
-            .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?
+            .map_err(map_eval_err)?
             .eval()
             .catch(&ctx)
-            .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?;
+            .map_err(map_eval_err)?;
 
         pump_jobs(&ctx, deadline, timeout_ms)?;
-        mod_promise
-            .finish::<()>()
-            .catch(&ctx)
-            .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?;
+        mod_promise.finish::<()>().catch(&ctx).map_err(map_eval_err)?;
 
         let default_fn: Function = module
             .get("default")
@@ -592,36 +710,21 @@ fn run_quickjs_sandbox(
         let args_val: JsValue = ctx
             .json_parse(args_json_str)
             .catch(&ctx)
-            .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?;
+            .map_err(map_eval_err)?;
         let build_ctx: Function = globals
             .get("__mcpm_build_ctx")
             .map_err(|e| JsToolError::Runtime(e.to_string()))?;
-        let ctx_obj: Object = build_ctx
-            .call(())
-            .catch(&ctx)
-            .map_err(|e| JsToolError::Runtime(format_caught_error(e)))?;
+        let ctx_obj: Object = build_ctx.call(()).catch(&ctx).map_err(map_eval_err)?;
 
         let call_ret: JsValue = default_fn
             .call((args_val, ctx_obj))
             .catch(&ctx)
-            .map_err(|e| {
-                if Instant::now() >= deadline {
-                    JsToolError::Timeout(timeout_ms)
-                } else {
-                    JsToolError::Runtime(format_caught_error(e))
-                }
-            })?;
+            .map_err(map_eval_err)?;
 
         let final_val: JsValue = if call_ret.is_promise() {
             let promise = Promise::from_value(call_ret).map_err(|e| JsToolError::Runtime(e.to_string()))?;
             pump_jobs(&ctx, deadline, timeout_ms)?;
-            promise.finish::<JsValue>().catch(&ctx).map_err(|e| {
-                if Instant::now() >= deadline {
-                    JsToolError::Timeout(timeout_ms)
-                } else {
-                    JsToolError::Runtime(format_caught_error(e))
-                }
-            })?
+            promise.finish::<JsValue>().catch(&ctx).map_err(map_eval_err)?
         } else {
             call_ret
         };
@@ -629,7 +732,7 @@ fn run_quickjs_sandbox(
         let json_out = match ctx.json_stringify(final_val).catch(&ctx) {
             Ok(Some(s)) => s.to_string().unwrap_or_else(|_| "null".to_owned()),
             Ok(None) => "null".to_owned(),
-            Err(e) => return Err(JsToolError::Runtime(format_caught_error(e))),
+            Err(e) => return Err(map_eval_err(e)),
         };
         Ok(json_out)
     });
@@ -672,10 +775,11 @@ fn perform_host_fetch(
     let payload: FetchRequestPayload =
         serde_json::from_str(req_json).map_err(|e| format!("Invalid ctx.fetch options: {e}"))?;
 
-    let (deadline, allow_private, resolved_url, built_headers, resolved_parts, used_upload_ids) = {
+    let (deadline, allow_loopback_client, resolved_url, built_headers, resolved_parts, used_upload_ids) = {
         let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
 
         if Instant::now() >= guard.deadline {
+            guard.timed_out = true;
             return Err("Custom tool execution deadline exceeded".to_owned());
         }
         if guard.fetch_count >= MAX_FETCH_CALLS_PER_INVOCATION {
@@ -685,19 +789,19 @@ fn perform_host_fetch(
         }
         guard.fetch_count += 1;
 
-        // Reject any secret sentinel placed in URL, request body, or multipart text values!
-        if guard.contains_any_sentinel(&payload.url) {
+        // Reject any secret sentinel OR reflected plaintext secret placed in URL, request body, or multipart text values!
+        if guard.contains_any_sentinel(&payload.url) || guard.contains_any_secret_value(&payload.url) {
             return Err("Secrets may only be placed in HTTP request headers, never in URLs".to_owned());
         }
         if let Some(ref body) = payload.body
-            && guard.contains_any_sentinel(body)
+            && (guard.contains_any_sentinel(body) || guard.contains_any_secret_value(body))
         {
             return Err("Secrets may only be placed in HTTP request headers, never in request bodies".to_owned());
         }
         if let Some(ref parts) = payload.multipart {
             for part in parts {
                 if let Some(ref v) = part.value
-                    && guard.contains_any_sentinel(v)
+                    && (guard.contains_any_sentinel(v) || guard.contains_any_secret_value(v))
                 {
                     return Err(
                         "Secrets may only be placed in HTTP request headers, never in multipart fields".to_owned(),
@@ -706,22 +810,24 @@ fn perform_host_fetch(
             }
         }
 
-        let parsed_url = ssrf::validate_outbound_url(&payload.url, guard.allow_private_for_test)
+        let raw_parsed = Url::parse(&payload.url).map_err(|e| format!("Blocked fetch URL: {e}"))?;
+        let allow_loopback_this_url =
+            guard.allow_test_loopback && raw_parsed.scheme() == "http" && is_loopback_host(&raw_parsed);
+
+        let parsed_url = ssrf::validate_outbound_url(&payload.url, allow_loopback_this_url)
             .map_err(|e| format!("Blocked fetch URL: {e}"))?;
 
-        if !guard.allow_private_for_test {
-            if guard.tool_allowed_hosts.is_empty() {
-                return Err("This custom tool has no allowed_hosts configured for ctx.fetch()".to_owned());
-            }
-            if !url_matches_allowed_hosts(&parsed_url, &guard.tool_allowed_hosts) {
-                return Err(format!(
-                    "Destination host `{}` is not in this tool's allowed_hosts",
-                    parsed_url.host_str().unwrap_or("")
-                ));
-            }
+        if guard.tool_allowed_hosts.is_empty() {
+            return Err("This custom tool has no allowed_hosts configured for ctx.fetch()".to_owned());
+        }
+        if !url_matches_js_allowed_hosts(&parsed_url, &guard.tool_allowed_hosts, guard.allow_test_loopback) {
+            return Err(format!(
+                "Destination host `{}` is not in this tool's allowed_hosts",
+                parsed_url.host_str().unwrap_or("")
+            ));
         }
 
-        // Validate headers & substitute opaque secret handles ONLY if host matches credential.allowed_hosts!
+        // Validate headers, guard against reflected secrets, and substitute opaque handles ONLY for matching credential hosts!
         let mut out_headers: Vec<(HeaderName, HeaderValue)> = Vec::new();
         for (raw_name, raw_val) in &payload.headers {
             let lower = raw_name.trim().to_ascii_lowercase();
@@ -731,24 +837,26 @@ fn perform_host_fetch(
             let name =
                 HeaderName::from_bytes(lower.as_bytes()).map_err(|_| format!("Invalid header name `{raw_name}`"))?;
 
+            // M2: Reject any reflected plaintext/base64 secret sent to a host outside its credential's allowed_hosts.
+            for secret in guard.handle_to_secret.values() {
+                if secret.plaintext.len() >= MIN_SCRUB_SECRET_LEN {
+                    let variants = derive_secret_variants(&secret.plaintext);
+                    if variants.iter().any(|v| raw_val.contains(v))
+                        && !url_matches_js_allowed_hosts(&parsed_url, &secret.allowed_hosts, guard.allow_test_loopback)
+                    {
+                        return Err(format!(
+                            "Credential value cannot be sent to host `{}` (not in credential's allowed_hosts)",
+                            parsed_url.host_str().unwrap_or("")
+                        ));
+                    }
+                }
+            }
+
             let mut substituted = raw_val.clone();
             for (handle, secret) in &guard.handle_to_secret {
                 if substituted.contains(handle) {
-                    let host_ok = if guard.allow_private_for_test && secret.allowed_hosts.is_empty() {
-                        true
-                    } else if guard.allow_private_for_test && !secret.allowed_hosts.is_empty() {
-                        // Even in test mode, enforce explicit host mismatch checks when allowed_hosts is populated!
-                        let host_str = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
-                        let port = parsed_url.port_or_known_default().unwrap_or(443);
-                        let host_with_port = format!("{host_str}:{port}");
-                        secret
-                            .allowed_hosts
-                            .iter()
-                            .any(|h| h == &host_str || h == &host_with_port)
-                    } else {
-                        url_matches_allowed_hosts(&parsed_url, &secret.allowed_hosts)
-                    };
-
+                    let host_ok =
+                        url_matches_js_allowed_hosts(&parsed_url, &secret.allowed_hosts, guard.allow_test_loopback);
                     if !host_ok {
                         return Err(format!(
                             "Credential cannot be sent to host `{}` (not in credential's allowed_hosts)",
@@ -794,7 +902,7 @@ fn perform_host_fetch(
 
         (
             guard.deadline,
-            guard.allow_private_for_test,
+            allow_loopback_this_url,
             parsed_url,
             out_headers,
             prepared_parts,
@@ -804,6 +912,7 @@ fn perform_host_fetch(
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
+        state.lock().unwrap_or_else(|e| e.into_inner()).timed_out = true;
         return Err("Custom tool execution deadline exceeded".to_owned());
     }
 
@@ -812,7 +921,7 @@ fn perform_host_fetch(
         .map_err(|_| format!("Invalid HTTP method `{method_str}`"))?;
 
     let fetch_result = tokio_handle.block_on(tokio::time::timeout(remaining, async move {
-        let client = ssrf::build_safe_http_client(remaining, allow_private)
+        let client = ssrf::build_safe_http_client(remaining, allow_loopback_client)
             .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
         let mut req = client.request(method, resolved_url);
@@ -865,38 +974,46 @@ fn perform_host_fetch(
             }
         }
 
-        // Stream response chunks enforcing 4 MB cap.
-        let mut buf = Vec::new();
+        // Stream response body with a strict 4 MB cap!
+        let mut body_bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("Response stream error: {}", e.without_url()))?;
-            if buf.len().saturating_add(bytes.len()) > MAX_FETCH_RESPONSE_BYTES {
-                return Err("Upstream response exceeded 4 MB body limit".to_owned());
+            let chunk = chunk.map_err(|e| format!("Error reading HTTP response: {}", e.without_url()))?;
+            if body_bytes.len().saturating_add(chunk.len()) > MAX_FETCH_RESPONSE_BYTES {
+                return Err("HTTP response exceeded the 4 MB maximum body size".to_owned());
             }
-            buf.extend_from_slice(&bytes);
+            body_bytes.extend_from_slice(&chunk);
         }
 
-        let body_text = String::from_utf8_lossy(&buf).into_owned();
-        Ok::<_, String>((status, resp_headers, body_text))
+        let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
+        Ok::<(u16, bool, Map<String, Value>, String), String>((
+            status.as_u16(),
+            status.is_success(),
+            resp_headers,
+            body_text,
+        ))
     }));
 
     match fetch_result {
-        Ok(Ok((status, resp_headers, body_text))) => {
-            if status.is_success() && !used_upload_ids.is_empty() {
+        Ok(Ok((status_code, is_ok, resp_headers, body_text))) => {
+            if is_ok && !used_upload_ids.is_empty() {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 for uid in used_upload_ids {
                     guard.consumed_uploads.insert(uid);
                 }
             }
             Ok(json!({
-                "ok": status.is_success(),
-                "status": status.as_u16(),
+                "ok": is_ok,
+                "status": status_code,
                 "headers": resp_headers,
                 "body": body_text,
             }))
         }
         Ok(Err(err)) => Err(err),
-        Err(_) => Err("ctx.fetch() timed out at tool execution deadline".to_owned()),
+        Err(_) => {
+            state.lock().unwrap_or_else(|e| e.into_inner()).timed_out = true;
+            Err("ctx.fetch() timed out against tool deadline".to_owned())
+        }
     }
 }
 

@@ -2,7 +2,7 @@ import { router, useForm } from '@inertiajs/react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type {
-    CustomTool,
+    CustomToolSummary,
     EffectiveTool,
     McpAssignment,
     McpServer,
@@ -29,7 +29,7 @@ export default function ScopePolicyPanel({
     scopeId: number;
     assignments: McpAssignment[];
     mcpServers: McpServer[];
-    customTools?: CustomTool[];
+    customTools?: CustomToolSummary[];
     mcpTools: McpTool[];
     toolOverrides: ToolOverride[];
     effectiveTools: EffectiveTool[];

@@ -292,3 +292,91 @@ async fn staged_upload_lifecycle_enforces_exposure_kill_switches_single_use_and_
 
     Ok(())
 }
+
+#[laravel::test(app = app_for_uploads)]
+async fn staged_upload_enforces_declared_size_cap_retry_large_body_disabled_machine_and_tenant_isolation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, mut machine, _token) = setup_gateway_user_and_token().await;
+    let bob = create!(User {
+        name: "Bob",
+        email: "bob-uploads@example.com",
+    })
+    .await?;
+
+    // 1. Declaring small size_bytes (5) rejects a larger PUT (20 bytes) with 413 and resets to `pending` for retry!
+    let small = app::services::staged_uploads::create_staged_upload_for_gateway(
+        user.id,
+        machine.id,
+        "small.txt",
+        Some("text/plain"),
+        Some(5),
+    )
+    .await
+    .unwrap();
+
+    let oversized = app
+        .put(format!("/uploads/{}", small.upload_id))
+        .header("authorization", format!("Bearer {}", small.upload_ticket))
+        .body("01234567890123456789")
+        .await;
+    oversized.assert_status(413);
+
+    // Retry with valid 5-byte payload succeeds because failed PUT reset status to `pending`!
+    let retry_ok = app
+        .put(format!("/uploads/{}", small.upload_id))
+        .header("authorization", format!("Bearer {}", small.upload_ticket))
+        .body("12345")
+        .await;
+    retry_ok.assert_ok();
+
+    // Cross-tenant isolation: Bob cannot resolve Alice's upload_id!
+    let bob_resolved =
+        app::services::staged_uploads::resolve_uploads_for_user(bob.id, std::slice::from_ref(&small.upload_id)).await?;
+    assert!(bob_resolved.is_empty());
+
+    // 2. PUT > 2 MB passes `LimitBody::none()` cleanly!
+    let large = app::services::staged_uploads::create_staged_upload_for_gateway(
+        user.id,
+        machine.id,
+        "large.bin",
+        Some("application/octet-stream"),
+        None,
+    )
+    .await
+    .unwrap();
+    let payload_2_5mb = vec![b'A'; 2_500_000];
+    let large_resp = app
+        .put(format!("/uploads/{}", large.upload_id))
+        .header("authorization", format!("Bearer {}", large.upload_ticket))
+        .body(payload_2_5mb)
+        .await;
+    large_resp.assert_ok();
+    let large_json: Value = large_resp.json();
+    assert_eq!(large_json["actual_size_bytes"], 2_500_000);
+
+    // 3. Disabled machine blocks PUT with 403 and logs `denied`.
+    let blocked = app::services::staged_uploads::create_staged_upload_for_gateway(
+        user.id,
+        machine.id,
+        "blocked.txt",
+        Some("text/plain"),
+        Some(10),
+    )
+    .await
+    .unwrap();
+    update!(machine { is_enabled: false }).await?;
+    let disabled_resp = app
+        .put(format!("/uploads/{}", blocked.upload_id))
+        .header("authorization", format!("Bearer {}", blocked.upload_ticket))
+        .body("hello")
+        .await;
+    disabled_resp.assert_status(403);
+
+    // Cleanup files created in this test.
+    for id in [&small.upload_id, &large.upload_id] {
+        let _ = tokio::fs::remove_file(uploads_root_dir().join(id)).await;
+    }
+
+    Ok(())
+}

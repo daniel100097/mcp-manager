@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, machine_connections, machine_tokens,
     machines, mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings,
-    staged_uploads, tool_executions, tool_overrides,
+    tool_execution_uploads, tool_executions, tool_overrides,
 };
 
 pub fn routes(route: &mut Router) {
@@ -85,9 +85,9 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(60).bucket("tool-executions"))
             .middleware(Timeout::after(90.seconds()));
         route
-            .post("/tool-executions/uploads", staged_uploads::store_web)
+            .post("/tool-executions/uploads", tool_execution_uploads::store)
             .middleware(Throttle::per_minute(30).bucket("staged-uploads"))
-            .middleware(LimitUploads::megabytes(50))
+            .middleware(LimitUploads::megabytes(51))
             .middleware(Timeout::after(5.minutes()));
 
         route.get("/settings/profile", settings::profile::show);

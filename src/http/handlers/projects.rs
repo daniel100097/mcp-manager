@@ -105,11 +105,22 @@ pub async fn show(
         .get()
         .await?;
 
-    let custom_tools = CustomTool::query()
+    let custom_tools: Vec<serde_json::Value> = CustomTool::query()
         .filter(CustomTool::user_id.eq(user.id))
         .order_by(CustomTool::name.asc())
         .get()
-        .await?;
+        .await?
+        .into_iter()
+        .map(|t| {
+            serde_json::json!({
+                "id": t.id,
+                "name": t.name,
+                "slug": t.slug,
+                "exposed_name": t.exposed_name,
+                "is_enabled": t.is_enabled,
+            })
+        })
+        .collect();
 
     let mcp_tools = McpTool::query()
         .filter(McpTool::user_id.eq(user.id) & McpTool::is_removed_upstream.eq(false))

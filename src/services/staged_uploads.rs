@@ -294,7 +294,8 @@ pub async fn receive_staged_upload_put(
     let tmp_path = dir.join(format!(".tmp_{}_{}", upload.public_id, rand_suffix));
     let final_path = dir.join(&upload.public_id);
 
-    let stream_outcome = write_stream_to_temp(&tmp_path, body).await;
+    let max_bytes = upload.reserved_size_bytes.clamp(0, MAX_SINGLE_UPLOAD_BYTES);
+    let stream_outcome = write_stream_to_temp(&tmp_path, body, max_bytes).await;
     match stream_outcome {
         Ok((written_bytes, sha256_hex)) => {
             if let Err(err) = tokio::fs::rename(&tmp_path, &final_path).await {
@@ -382,7 +383,7 @@ pub async fn receive_staged_upload_put(
     }
 }
 
-async fn write_stream_to_temp(path: &Path, body: AxumBody) -> Result<(i64, String), StagedUploadError> {
+async fn write_stream_to_temp(path: &Path, body: AxumBody, max_bytes: i64) -> Result<(i64, String), StagedUploadError> {
     let mut file = tokio::fs::File::create(path)
         .await
         .map_err(|e| StagedUploadError::StreamFailed(e.to_string()))?;
@@ -394,7 +395,7 @@ async fn write_stream_to_temp(path: &Path, body: AxumBody) -> Result<(i64, Strin
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| StagedUploadError::StreamFailed(e.to_string()))?;
         total = total.saturating_add(bytes.len() as i64);
-        if total > MAX_SINGLE_UPLOAD_BYTES {
+        if total > max_bytes || total > MAX_SINGLE_UPLOAD_BYTES {
             return Err(StagedUploadError::FileTooLarge);
         }
         hasher.update(&bytes);
@@ -615,18 +616,17 @@ pub async fn resolve_uploads_for_user(
     }
 
     let now: Timestamp = laravel::now().into();
-    for pid in public_ids {
-        let Some(row) = StagedUpload::first_where(
-            StagedUpload::public_id.eq(pid)
+    let rows = StagedUpload::query()
+        .filter(
+            StagedUpload::public_id.is_in(public_ids)
                 & StagedUpload::user_id.eq(user_id)
                 & StagedUpload::status.eq(UPLOAD_STATUS_UPLOADED)
                 & StagedUpload::expires_at.gt(now),
         )
-        .await?
-        else {
-            continue;
-        };
+        .get()
+        .await?;
 
+    for row in rows {
         let Some(storage_path) = row.storage_path else {
             continue;
         };

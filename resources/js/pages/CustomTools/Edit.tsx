@@ -42,15 +42,16 @@ const DEFAULT_CODE = `export default async function (args, ctx) {
 }
 `;
 
-const YOUTRACK_TEMPLATE_CODE = `export default async function (args, ctx) {
+const YOUTRACK_TEMPLATE_CODE = `const YOUTRACK_URL = "https://youtrack.example.com";
+
+export default async function (args, ctx) {
   const file = ctx.uploads.get(args.upload_id);
   if (!file) {
     throw new Error("Staged upload not found. Call mcp_manager__create_upload first.");
   }
 
-  const baseUrl = args.base_url.replace(/\\/+$/, "");
   const issueId = encodeURIComponent(args.issue_id);
-  const url = \`\${baseUrl}/api/issues/\${issueId}/attachments?fields=id,name,url,size\`;
+  const url = \`\${YOUTRACK_URL}/api/issues/\${issueId}/attachments?fields=id,name,url,size\`;
 
   const response = await ctx.fetch(url, {
     method: "POST",
@@ -84,10 +85,6 @@ const YOUTRACK_TEMPLATE_CODE = `export default async function (args, ctx) {
 const YOUTRACK_TEMPLATE_SCHEMA = {
     type: 'object',
     properties: {
-        base_url: {
-            type: 'string',
-            description: 'Your YouTrack base URL, e.g. https://youtrack.example.com',
-        },
         issue_id: {
             type: 'string',
             description: 'Target YouTrack issue ID (e.g. PROJ-42)',
@@ -98,8 +95,31 @@ const YOUTRACK_TEMPLATE_SCHEMA = {
             'x-mcp-upload': true,
         },
     },
-    required: ['base_url', 'issue_id', 'upload_id'],
+    required: ['issue_id', 'upload_id'],
 };
+
+const BUILDER_ALLOWED_ROOT_KEYS = new Set(['type', 'properties', 'required']);
+const BUILDER_ALLOWED_PROP_KEYS = new Set(['type', 'description', 'x-mcp-upload']);
+const BUILDER_ALLOWED_TYPES = new Set(['string', 'number', 'integer', 'boolean']);
+
+function isBuilderCompatible(schema: Record<string, unknown>): boolean {
+    if (schema.type !== undefined && schema.type !== 'object') return false;
+    for (const key of Object.keys(schema)) {
+        if (!BUILDER_ALLOWED_ROOT_KEYS.has(key)) return false;
+    }
+    const props = schema.properties;
+    if (props === undefined) return true;
+    if (!props || typeof props !== 'object' || Array.isArray(props)) return false;
+    for (const raw of Object.values(props as Record<string, unknown>)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+        const def = raw as Record<string, unknown>;
+        for (const k of Object.keys(def)) {
+            if (!BUILDER_ALLOWED_PROP_KEYS.has(k)) return false;
+        }
+        if (typeof def.type !== 'string' || !BUILDER_ALLOWED_TYPES.has(def.type)) return false;
+    }
+    return true;
+}
 
 function schemaToParams(schema: Record<string, unknown>): BuilderParam[] {
     const props = schema?.properties;
@@ -160,7 +180,9 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
     const isEdit = tool !== null;
     const initialSchema = tool?.input_schema ?? { type: 'object', properties: {} };
 
-    const [schemaMode, setSchemaMode] = useState<'builder' | 'json'>('builder');
+    const [schemaMode, setSchemaMode] = useState<'builder' | 'json'>(() =>
+        isBuilderCompatible(initialSchema) ? 'builder' : 'json',
+    );
     const [params, setParams] = useState<BuilderParam[]>(() => schemaToParams(initialSchema));
     const [slugTouched, setSlugTouched] = useState(isEdit);
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
@@ -183,7 +205,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
         input_schema_json: JSON.stringify(initialSchema, null, 2),
         code: tool?.code ?? DEFAULT_CODE,
         allowed_hosts: tool?.allowed_hosts.join(', ') ?? '',
-        timeout_ms: tool?.timeout_ms ?? 10000,
+        timeout_ms: tool?.timeout_ms ?? 15000,
         memory_limit_mb: tool?.memory_limit_mb ?? 16,
         is_enabled: tool?.is_enabled ?? true,
         credential_bindings: bindings.map((b) => ({
@@ -192,6 +214,20 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
         })),
     });
 
+    const canUseBuilder = (() => {
+        try {
+            const parsed = JSON.parse(form.data.input_schema_json || '{}');
+            return (
+                Boolean(parsed) &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed) &&
+                isBuilderCompatible(parsed as Record<string, unknown>)
+            );
+        } catch {
+            return false;
+        }
+    })();
+
     const syncParams = (next: BuilderParam[]) => {
         setParams(next);
         form.setData('input_schema_json', paramsToSchemaJson(next));
@@ -199,13 +235,14 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
 
     const switchSchemaMode = (next: 'builder' | 'json') => {
         if (next === 'builder' && schemaMode === 'json') {
+            if (!canUseBuilder) return;
             try {
                 const parsed = JSON.parse(form.data.input_schema_json || '{}');
                 if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                     setParams(schemaToParams(parsed as Record<string, unknown>));
                 }
             } catch {
-                // Keep previous builder params if JSON is invalid.
+                return;
             }
         }
         setSchemaMode(next);
@@ -565,11 +602,19 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                         <div className="inline-flex rounded-lg bg-[#f7f7f8] p-0.5 text-xs shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
                             <button
                                 type="button"
+                                disabled={!canUseBuilder}
+                                title={
+                                    canUseBuilder
+                                        ? undefined
+                                        : 'Visual builder is disabled because this schema uses advanced JSON Schema keywords.'
+                                }
                                 onClick={() => switchSchemaMode('builder')}
-                                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium ${
+                                className={`rounded-md px-2.5 py-1 font-medium ${
                                     schemaMode === 'builder'
                                         ? 'bg-white text-zinc-950 shadow-xs'
-                                        : 'text-zinc-500'
+                                        : canUseBuilder
+                                          ? 'cursor-pointer text-zinc-500'
+                                          : 'cursor-not-allowed text-zinc-300'
                                 }`}
                             >
                                 Visual builder

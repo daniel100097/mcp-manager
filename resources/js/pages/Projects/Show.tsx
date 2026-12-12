@@ -6,7 +6,7 @@ import { ConnectSnippets, KNOWN_AGENTS } from '../../components/ConnectSnippets'
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
 import { Badge, Button, Card, FieldError, Input, Select } from '../../components/ui';
 import type {
-    CustomTool,
+    CustomToolSummary,
     EffectiveTool,
     Machine,
     McpAssignment,
@@ -21,7 +21,7 @@ interface Props {
     machines: Machine[];
     assignments: McpAssignment[];
     mcp_servers: McpServer[];
-    custom_tools: CustomTool[];
+    custom_tools: CustomToolSummary[];
     mcp_tools: McpTool[];
     tool_overrides: ToolOverride[];
     effective_tools: EffectiveTool[];

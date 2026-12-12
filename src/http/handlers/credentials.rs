@@ -160,6 +160,16 @@ pub async fn update(
         Err(msg) => invalid!(allowed_hosts => msg),
     };
 
+    if allowed_hosts.0.is_empty() {
+        let is_bound_to_custom_tool = CustomToolCredential::query()
+            .filter(CustomToolCredential::user_id.eq(user.id) & CustomToolCredential::credential_id.eq(credential.id))
+            .exists()
+            .await?;
+        if is_bound_to_custom_tool {
+            invalid!(allowed_hosts => "Allowed hosts cannot be cleared while this credential is bound to a custom tool.");
+        }
+    }
+
     if let Some(new_secret) = input.secret_value.as_deref().filter(|s| !s.is_empty()) {
         if credential.kind != CREDENTIAL_KIND_STATIC_SECRET {
             invalid!(secret_value => "OAuth credentials cannot be overwritten with a static secret.");

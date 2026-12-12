@@ -189,18 +189,21 @@ export interface CustomToolCredentialBinding {
     credential_id: number;
 }
 
-export interface CustomTool {
+export interface CustomToolSummary {
     id: number;
     name: string;
     slug: string;
     exposed_name: string;
+    is_enabled: boolean;
+}
+
+export interface CustomTool extends CustomToolSummary {
     description: string;
     input_schema: Record<string, unknown>;
     code?: string;
     allowed_hosts: string[];
     timeout_ms: number;
     memory_limit_mb: number;
-    is_enabled: boolean;
     upload_fields?: string[];
     credential_count?: number;
     updated_at?: string;

@@ -64,23 +64,28 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
 }
 
 fn map_execution_error(err: ToolExecutionError) -> Response {
-    let status = match &err {
+    let (status, message) = match &err {
         ToolExecutionError::InvalidJson(_)
         | ToolExecutionError::ArgumentsMustBeObject
-        | ToolExecutionError::SchemaValidation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        | ToolExecutionError::SchemaValidation(_) => (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()),
         ToolExecutionError::ToolRemovedUpstream
         | ToolExecutionError::ServerDisabled
-        | ToolExecutionError::CustomToolDisabled => StatusCode::CONFLICT,
-        ToolExecutionError::ServerNotFound => StatusCode::NOT_FOUND,
-        ToolExecutionError::Upstream(up) if up.is_auth_required() => StatusCode::UNAUTHORIZED,
-        ToolExecutionError::Upstream(_) => StatusCode::BAD_GATEWAY,
+        | ToolExecutionError::CustomToolDisabled => (StatusCode::CONFLICT, err.to_string()),
+        ToolExecutionError::ServerNotFound => (StatusCode::NOT_FOUND, err.to_string()),
+        ToolExecutionError::Upstream(up) if up.is_auth_required() => (StatusCode::UNAUTHORIZED, err.to_string()),
+        ToolExecutionError::Upstream(_) => (StatusCode::BAD_GATEWAY, err.to_string()),
         ToolExecutionError::CustomTool(JsToolError::InvalidArguments(_) | JsToolError::ConfigError(_)) => {
-            StatusCode::UNPROCESSABLE_ENTITY
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string())
         }
-        ToolExecutionError::CustomTool(JsToolError::ConcurrencyLimit) => StatusCode::TOO_MANY_REQUESTS,
-        ToolExecutionError::CustomTool(JsToolError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
-        ToolExecutionError::CustomTool(JsToolError::Runtime(_)) => StatusCode::BAD_GATEWAY,
-        ToolExecutionError::CustomTool(JsToolError::Internal(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+        ToolExecutionError::CustomTool(JsToolError::ConcurrencyLimit) => {
+            (StatusCode::TOO_MANY_REQUESTS, err.to_string())
+        }
+        ToolExecutionError::CustomTool(JsToolError::Timeout(_)) => (StatusCode::GATEWAY_TIMEOUT, err.to_string()),
+        ToolExecutionError::CustomTool(JsToolError::Runtime(_)) => (StatusCode::BAD_GATEWAY, err.to_string()),
+        ToolExecutionError::CustomTool(JsToolError::Internal(inner)) => {
+            tracing::error!(error = %inner, "internal error during playground custom tool execution");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_owned())
+        }
     };
-    Response::new((status, Json(json!({ "error": err.to_string() }))))
+    Response::new((status, Json(json!({ "error": message }))))
 }

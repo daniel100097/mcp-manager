@@ -328,12 +328,11 @@ export default function ToolTesterDrawer({
                                                 <input
                                                     type="file"
                                                     disabled={uploadingField !== null}
-                                                    onChange={(e) =>
-                                                        handleFileUpload(
-                                                            field.name,
-                                                            e.target.files?.[0] ?? null,
-                                                        )
-                                                    }
+                                                    onChange={(e) => {
+                                                        const file = e.target.files?.[0] ?? null;
+                                                        e.target.value = '';
+                                                        void handleFileUpload(field.name, file);
+                                                    }}
                                                     className="sr-only"
                                                 />
                                             </label>

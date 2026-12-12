@@ -14,7 +14,7 @@ import {
     formatRelativeTime,
 } from '../../components/ui';
 import type {
-    CustomTool,
+    CustomToolSummary,
     EffectiveTool,
     Machine,
     MachineToken,
@@ -31,7 +31,7 @@ interface Props {
     projects: Project[];
     assignments: McpAssignment[];
     mcp_servers: McpServer[];
-    custom_tools: CustomTool[];
+    custom_tools: CustomToolSummary[];
     mcp_tools: McpTool[];
     tool_overrides: ToolOverride[];
     effective_tools: EffectiveTool[];

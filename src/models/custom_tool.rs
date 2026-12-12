@@ -1,7 +1,7 @@
 use laravel::auth::{Access, policy};
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::Timestamp;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::models::{Credential, HostAllowlist, User};
 
@@ -147,20 +147,15 @@ pub fn extract_upload_fields(schema: &Value) -> Vec<String> {
 }
 
 /// Returns a wire-safe copy of `input_schema` with internal `"x-mcp-upload"` keys stripped
-/// (carried separately in `_meta["io.mcp-manager/uploadFields"]` on `tools/list`).
+/// from property definitions (carried separately in `_meta["io.mcp-manager/uploadFields"]` on `tools/list`).
 pub fn strip_upload_markers_for_wire(schema: &Value) -> Value {
-    match schema {
-        Value::Object(map) => {
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in map {
-                if k == "x-mcp-upload" {
-                    continue;
-                }
-                out.insert(k.clone(), strip_upload_markers_for_wire(v));
+    let mut cloned = schema.clone();
+    if let Some(props) = cloned.get_mut("properties").and_then(Value::as_object_mut) {
+        for def in props.values_mut() {
+            if let Some(def_map) = def.as_object_mut() {
+                def_map.remove("x-mcp-upload");
             }
-            Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(strip_upload_markers_for_wire).collect()),
-        other => other.clone(),
     }
+    cloned
 }

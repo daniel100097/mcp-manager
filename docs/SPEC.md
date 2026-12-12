@@ -531,7 +531,7 @@ export default async function (args, ctx) {
   - `ctx.secret(alias)` returns a per-invocation opaque sentinel handle (`__MCPM_SECRET_0_<random_hex>__`), **never** plaintext.
   - `ctx.basicAuth(username, secretHandle)` returns an opaque Basic-auth handle so Basic auth works without JS ever needing to base64-encode a plaintext secret.
   - Bound credentials **must** have non-empty `allowed_hosts` (exact parsed lowercase hostname, optional `:port`, HTTPS-only, no wildcards), and any custom tool with bound credentials must also declare non-empty `allowed_hosts`.
-  - Any bound `oauth2` credentials are resolved/refreshed **in Rust inside the request task before starting the QuickJS VM**.
+  - Bound credentials must be `static_secret` credentials with non-empty `allowed_hosts` (OAuth 2.1 credentials remain scoped per upstream MCP server) and are resolved **in Rust inside the request task before starting the QuickJS VM**.
   - Inside Rust's `ctx.fetch(url, init)`:
     - **Headers only:** Rust **rejects** any call if a secret sentinel appears anywhere in the URL, query string, request body, or multipart text fields.
     - **Forbidden headers:** Rejects JS-supplied `Host`, `Content-Length`, and `Transfer-Encoding`.
