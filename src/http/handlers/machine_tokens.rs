@@ -1,3 +1,4 @@
+use laravel::crypt::Encrypted;
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
 use laravel::prelude::*;
@@ -103,7 +104,7 @@ pub async fn store(
             bound_project_key,
         },
     )?;
-    inertia::flash("toast", "Machine token created. Copy it now—it won't be shown again.")?;
+    inertia::flash("toast", "Machine token created.")?;
 
     Ok(Redirect::back())
 }
@@ -114,6 +115,7 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut token: Machin
     if token.revoked_at.is_none() {
         update!(token {
             revoked_at: Some(laravel::now()),
+            secret: None::<Encrypted<String>>,
         })
         .await?;
     }

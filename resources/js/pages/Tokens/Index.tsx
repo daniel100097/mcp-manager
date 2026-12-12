@@ -1,19 +1,10 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
-import { formatAgent, KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
-import {
-    Badge,
-    Button,
-    Card,
-    ConfirmDialog,
-    Field,
-    Input,
-    PageHeader,
-    Select,
-    formatRelativeTime,
-} from '../../components/ui';
+import { MachineTokenRow } from '../../components/MachineTokenRow';
+import { Button, Card, ConfirmDialog, Field, Input, PageHeader, Select } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Machine, MachineToken, Project } from '../../types';
 
@@ -113,59 +104,14 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                     <p className="px-5 pb-5 text-[13px] text-zinc-500">No tokens issued yet.</p>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
-                        {tokens.map((token) => {
-                            const isExpired =
-                                !token.revoked_at &&
-                                token.expires_at !== null &&
-                                new Date(token.expires_at).getTime() <= Date.now();
-                            return (
-                                <div
-                                    key={token.id}
-                                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
-                                >
-                                    <div className="min-w-0">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span className="font-medium text-zinc-950">{token.name}</span>
-                                            <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-xs text-zinc-600">
-                                                {token.token_prefix}…
-                                            </code>
-                                            {token.revoked_at && <Badge tone="red">Revoked</Badge>}
-                                            {isExpired && <Badge tone="amber">Expired</Badge>}
-                                            {token.bound_agent_slug && (
-                                                <Badge tone="neutral">{formatAgent(token.bound_agent_slug)}</Badge>
-                                            )}
-                                            {token.bound_project && (
-                                                <Badge tone="neutral">{token.bound_project.project_key}</Badge>
-                                            )}
-                                        </div>
-                                        <div className="mt-0.5 text-xs text-zinc-500">
-                                            {token.machine && (
-                                                <>
-                                                    <Link
-                                                        href={`/machines/${token.machine.id}`}
-                                                        className="hover:underline"
-                                                    >
-                                                        {token.machine.name}
-                                                    </Link>{' '}
-                                                    ·{' '}
-                                                </>
-                                            )}
-                                            Last used {formatRelativeTime(token.last_used_at)}
-                                        </div>
-                                    </div>
-
-                                    {!token.revoked_at && (
-                                        <Button
-                                            size="sm"
-                                            variant="ghost-danger"
-                                            onClick={() => setRevokingToken(token)}
-                                        >
-                                            Revoke
-                                        </Button>
-                                    )}
-                                </div>
-                            );
-                        })}
+                        {tokens.map((token) => (
+                            <MachineTokenRow
+                                key={token.id}
+                                token={token}
+                                showMachine
+                                onRevoke={() => setRevokingToken(token)}
+                            />
+                        ))}
                     </div>
                 )}
             </Card>

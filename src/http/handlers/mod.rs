@@ -5,6 +5,7 @@ pub mod custom_tools;
 pub mod dashboard;
 pub mod gateway_pauses;
 pub mod machine_connections;
+pub mod machine_token_secrets;
 pub mod machine_tokens;
 pub mod machines;
 pub mod mcp_assignments;

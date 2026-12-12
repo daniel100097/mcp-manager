@@ -43,6 +43,7 @@ pub async fn issue_machine_token(
         name: input.name,
         token_prefix: generated.prefix,
         token_hash: generated.hash,
+        secret: &generated.plaintext,
         bound_agent_slug,
         bound_project_id: input.bound_project_id,
         expires_at: input.expires_at,

@@ -1,4 +1,5 @@
 use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 use rand::RngExt;
@@ -84,6 +85,8 @@ pub struct MachineToken {
     pub token_prefix: String,
     #[serde(skip)]
     pub token_hash: String,
+    #[serde(skip)]
+    pub secret: Option<Encrypted<String>>,
     pub bound_agent_slug: Option<String>,
     pub bound_project_id: Option<u64>,
     pub last_used_at: Option<Timestamp>,

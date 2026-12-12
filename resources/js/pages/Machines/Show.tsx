@@ -1,8 +1,9 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useState } from 'react';
-import { formatAgent, KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
+import { MachineTokenRow } from '../../components/MachineTokenRow';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
 import {
     Badge,
@@ -15,7 +16,6 @@ import {
     PageHeader,
     Select,
     ToggleSwitch,
-    formatRelativeTime,
 } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type {
@@ -149,50 +149,9 @@ export default function MachinesShow({
                     <p className="px-5 py-6 text-[13px] text-zinc-500">No tokens created for this machine yet.</p>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
-                        {tokens.map((token) => {
-                            const isExpired =
-                                !token.revoked_at &&
-                                token.expires_at !== null &&
-                                new Date(token.expires_at).getTime() <= Date.now();
-                            return (
-                                <div
-                                    key={token.id}
-                                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
-                                >
-                                    <div className="min-w-0">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span className="font-medium text-zinc-950">{token.name}</span>
-                                            <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-xs text-zinc-600">
-                                                {token.token_prefix}…
-                                            </code>
-                                            {token.revoked_at && <Badge tone="red">Revoked</Badge>}
-                                            {isExpired && <Badge tone="amber">Expired</Badge>}
-                                            {token.bound_agent_slug && (
-                                                <Badge tone="neutral">
-                                                    Agent: {formatAgent(token.bound_agent_slug)}
-                                                </Badge>
-                                            )}
-                                            {token.bound_project && (
-                                                <Badge tone="neutral">Project: {token.bound_project.project_key}</Badge>
-                                            )}
-                                        </div>
-                                        <div className="mt-0.5 text-xs text-zinc-500">
-                                            Last used {formatRelativeTime(token.last_used_at)}
-                                        </div>
-                                    </div>
-
-                                    {!token.revoked_at && (
-                                        <Button
-                                            size="sm"
-                                            variant="ghost-danger"
-                                            onClick={() => setRevokingToken(token)}
-                                        >
-                                            Revoke
-                                        </Button>
-                                    )}
-                                </div>
-                            );
-                        })}
+                        {tokens.map((token) => (
+                            <MachineTokenRow key={token.id} token={token} onRevoke={() => setRevokingToken(token)} />
+                        ))}
                     </div>
                 )}
             </Card>

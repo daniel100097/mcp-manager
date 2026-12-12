@@ -3,9 +3,9 @@ use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, machine_connections, machine_tokens,
-    machines, mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings,
-    tool_execution_uploads, tool_executions, tool_overrides,
+    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, machine_connections,
+    machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers,
+    mcp_tools, projects, settings, tool_execution_uploads, tool_executions, tool_overrides,
 };
 
 pub fn routes(route: &mut Router) {
@@ -37,6 +37,9 @@ pub fn routes(route: &mut Router) {
         route.get("/tokens", machine_tokens::index);
         route.post("/machines/{machine}/tokens", machine_tokens::store);
         route.delete("/machine-tokens/{machine_token}", machine_tokens::destroy);
+        route
+            .get("/machine-tokens/{machine_token}/secret", machine_token_secrets::show)
+            .middleware(Throttle::per_minute(30).bucket("machine-token-secrets"));
 
         route.get("/projects", projects::index);
         route.post("/projects", projects::store);
