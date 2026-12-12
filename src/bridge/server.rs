@@ -273,7 +273,7 @@ impl ServerHandler for Bridge {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("mcp-manager-bridge", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Local bridge to an mcp-manager gateway. Tools are scoped by machine, project, and agent; some run on this machine.",
+                "Local bridge to an mcp-manager gateway. Tools are scoped by machine and project; some run on this machine.",
             )
     }
 

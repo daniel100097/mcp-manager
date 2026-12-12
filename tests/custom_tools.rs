@@ -1,10 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use app::models::{
-    ACTIVITY_STATUS_OK, AGENT_FILTER_ALL, ActivityLog, AgentSlugList, CREDENTIAL_KIND_STATIC_SECRET, Credential,
-    CredentialPayload, CustomTool, CustomToolCredential, HostAllowlist, Machine, MachineToken, McpAssignment,
-    StagedUpload, TARGET_KIND_CUSTOM_TOOL, UPLOAD_STATUS_CONSUMED, UPLOAD_STATUS_UPLOADED, User,
-    generate_machine_token,
+    ACTIVITY_STATUS_OK, ActivityLog, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, CustomTool,
+    CustomToolCredential, HostAllowlist, Machine, MachineToken, McpAssignment, StagedUpload, TARGET_KIND_CUSTOM_TOOL,
+    UPLOAD_STATUS_CONSUMED, UPLOAD_STATUS_UPLOADED, User, generate_machine_token,
 };
 use app::services::gateway::CREATE_UPLOAD_TOOL_NAME;
 use app::services::js_runtime::{JsToolError, execute_custom_tool};
@@ -543,14 +542,12 @@ export default async function(args, ctx) {{
         machine_id: Some(machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 
     // Step 1: Agent stages upload via `mcp_manager__create_upload`.
     let stage_resp = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {}", generated.plaintext))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({
@@ -587,7 +584,7 @@ export default async function(args, ctx) {{
     // Step 3: Simulate temporary 500 from YouTrack -> tool fails, upload stays `uploaded` on disk for retry!
     *mock_state.fail_next.lock().unwrap() = true;
     let first_call = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {}", generated.plaintext))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({
@@ -615,7 +612,7 @@ export default async function(args, ctx) {{
 
     // Step 4: Retry succeeds (200) -> mock got real Bearer token + multipart body with exact filename & bytes, upload marked `consumed` & deleted!
     let retry_call = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {}", generated.plaintext))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({

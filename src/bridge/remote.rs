@@ -211,7 +211,7 @@ fn identity_headers(options: &Options) -> Result<HeaderMap, RemoteError> {
     );
 
     let optional = [
-        ("x-mcp-agent", options.agent.clone()),
+        ("x-mcp-agent", Some(options.agent.clone())),
         ("x-mcp-project", options.project.clone()),
         (
             "x-mcp-project-path",

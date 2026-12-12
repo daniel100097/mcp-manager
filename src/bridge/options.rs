@@ -9,7 +9,7 @@ local MCP servers assigned to this machine.
 Options:
   --url <URL>        mcp-manager base URL             [env: MCP_MANAGER_URL]
   --token <TOKEN>    Machine token                    [env: MCP_MANAGER_TOKEN]
-  --agent <SLUG>     Agent identity, e.g. codex       [env: MCP_MANAGER_AGENT]
+  --agent <NAME>     Name of the agent, e.g. codex    [env: MCP_MANAGER_AGENT]
   --project <KEY>    Project key for this workspace   [env: MCP_MANAGER_PROJECT]
   -h, --help         Print this help";
 
@@ -18,7 +18,8 @@ pub struct Options {
     /// Base URL of the mcp-manager instance, without a trailing slash or `/mcp`.
     pub url: String,
     pub token: String,
-    pub agent: Option<String>,
+    /// Who the remote attributes this bridge's calls to. It refuses clients it cannot name.
+    pub agent: String,
     pub project: Option<String>,
 }
 
@@ -66,10 +67,16 @@ impl Options {
             ));
         };
 
+        let Some(agent) = setting(agent, "MCP_MANAGER_AGENT") else {
+            return Err(format!(
+                "Set --agent or MCP_MANAGER_AGENT to the name of the connecting agent, e.g. claude-code.\n\n{USAGE}"
+            ));
+        };
+
         Ok(Self {
             url: normalize_base_url(&url)?,
             token,
-            agent: setting(agent, "MCP_MANAGER_AGENT"),
+            agent,
             project: setting(project, "MCP_MANAGER_PROJECT"),
         })
     }

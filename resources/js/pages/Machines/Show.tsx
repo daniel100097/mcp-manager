@@ -3,7 +3,7 @@ import { KeyRound, PlugZap, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
-import { MachineTokenRow } from '../../components/MachineTokenRow';
+import { MachineTokenRow, useMachineTokenSecrets } from '../../components/MachineTokenRow';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
 import {
     Badge,
@@ -25,9 +25,7 @@ import type {
     MachineToken,
     McpAssignment,
     McpServer,
-    McpTool,
     Project,
-    ToolOverride,
 } from '../../types';
 
 interface Props {
@@ -37,10 +35,7 @@ interface Props {
     assignments: McpAssignment[];
     mcp_servers: McpServer[];
     custom_tools: CustomToolSummary[];
-    mcp_tools: McpTool[];
-    tool_overrides: ToolOverride[];
     effective_tools: EffectiveTool[];
-    preview_agent: string;
 }
 
 export default function MachinesShow({
@@ -50,13 +45,11 @@ export default function MachinesShow({
     assignments,
     mcp_servers,
     custom_tools,
-    mcp_tools,
-    tool_overrides,
     effective_tools,
-    preview_agent,
 }: Props) {
     const [showNewToken, setShowNewToken] = useState(tokens.length === 0);
     const [revokingToken, setRevokingToken] = useState<MachineToken | null>(null);
+    const secrets = useMachineTokenSecrets(tokens);
     const [confirmDeleteMachine, setConfirmDeleteMachine] = useState(false);
 
     const mcpUrl = typeof window !== 'undefined' ? `${window.location.origin}/mcp` : 'http://localhost:8000/mcp';
@@ -150,7 +143,12 @@ export default function MachinesShow({
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
                         {tokens.map((token) => (
-                            <MachineTokenRow key={token.id} token={token} onRevoke={() => setRevokingToken(token)} />
+                            <MachineTokenRow
+                                key={token.id}
+                                token={token}
+                                secret={secrets[token.id]}
+                                onRevoke={() => setRevokingToken(token)}
+                            />
                         ))}
                     </div>
                 )}
@@ -163,17 +161,7 @@ export default function MachinesShow({
                 assignments={assignments}
                 mcpServers={mcp_servers}
                 customTools={custom_tools}
-                mcpTools={mcp_tools}
-                toolOverrides={tool_overrides}
                 effectiveTools={effective_tools}
-                previewAgent={preview_agent}
-                onPreviewAgentChange={(nextAgent) =>
-                    router.get(
-                        `/machines/${machine.id}`,
-                        { agent: nextAgent },
-                        { preserveScroll: true, preserveState: true, replace: true },
-                    )
-                }
             />
 
             {/* 3. Settings (auto-saving toggles separated from Name/Notes form) */}

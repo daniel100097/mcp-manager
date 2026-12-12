@@ -9,8 +9,12 @@ export const KNOWN_AGENTS = [
     { slug: 'opencode', label: 'OpenCode' },
     { slug: 'antigravity', label: 'Antigravity' },
     { slug: 't3-code', label: 'T3 Code' },
-    { slug: 'generic', label: 'Generic HTTP MCP' },
+    { slug: 'generic', label: 'Other client' },
 ] as const;
+
+/** Placeholder agent name for clients that are not in the list. The gateway rejects unnamed clients. */
+const OTHER_AGENT_NAME = 'my-agent';
+const OTHER_AGENT_NOTE = `Replace ${OTHER_AGENT_NAME} with a name for your client. The gateway rejects clients that do not name themselves.`;
 
 export function formatAgent(slug: string | null | undefined): string {
     if (!slug) return 'Unknown agent';
@@ -25,9 +29,7 @@ export function formatAgent(slug: string | null | undefined): string {
 
 export function buildEndpointUrl(baseUrl: string, agent: string, projectKey?: string | null) {
     const params = new URLSearchParams();
-    if (agent && agent !== 'generic') {
-        params.set('agent', agent);
-    }
+    params.set('agent', agent && agent !== 'generic' ? agent : OTHER_AGENT_NAME);
     if (projectKey && projectKey.trim() !== '') {
         params.set('project', projectKey.trim().toLowerCase());
     }
@@ -77,10 +79,7 @@ function bridgeSnippet(
     token: string | null,
 ): { title: string; snippet: string; note: string } {
     const baseUrl = mcpUrl.replace(/\/mcp\/?$/, '');
-    const args = ['bridge'];
-    if (agent && agent !== 'generic') {
-        args.push('--agent', agent);
-    }
+    const args = ['bridge', '--agent', agent && agent !== 'generic' ? agent : OTHER_AGENT_NAME];
     if (projectKey && projectKey.trim() !== '') {
         args.push('--project', projectKey.trim().toLowerCase());
     }
@@ -164,7 +163,10 @@ function bridgeSnippet(
                     `Environment: MCP_MANAGER_URL=${baseUrl}`,
                     `             MCP_MANAGER_TOKEN=${token ?? '<YOUR_MACHINE_TOKEN>'}`,
                 ].join('\n'),
-                note: 'Register it as a local (stdio) MCP server with these environment variables.',
+                note:
+                    agent === 'generic'
+                        ? `Register it as a local (stdio) MCP server with these environment variables. ${OTHER_AGENT_NOTE}`
+                        : 'Register it as a local (stdio) MCP server with these environment variables.',
             };
     }
 }
@@ -284,7 +286,8 @@ export function ConnectSnippets({
             snippet = `Server URL: ${url}\nHeader: Authorization: Bearer ${tokenValue}`;
             break;
         default:
-            title = 'Generic Streamable HTTP MCP Client (2025-03-26 – 2026-07-28)';
+            title = 'Any Streamable HTTP MCP client (2025-03-26 – 2026-07-28)';
+            note = OTHER_AGENT_NOTE;
             snippet = `POST ${url}\nAuthorization: Bearer ${tokenValue}\nContent-Type: application/json`;
             break;
     }

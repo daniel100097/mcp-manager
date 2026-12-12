@@ -6,7 +6,7 @@ use crate::http::handlers::{
     activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, local_mcp_servers, machine_connections,
     machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_links, mcp_server_oauth,
     mcp_server_shares, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings, tool_execution_uploads,
-    tool_executions, tool_overrides,
+    tool_executions,
 };
 
 pub fn routes(route: &mut Router) {
@@ -39,8 +39,8 @@ pub fn routes(route: &mut Router) {
         route.post("/machines/{machine}/tokens", machine_tokens::store);
         route.delete("/machine-tokens/{machine_token}", machine_tokens::destroy);
         route
-            .get("/machine-tokens/{machine_token}/secret", machine_token_secrets::show)
-            .middleware(Throttle::per_minute(30).bucket("machine-token-secrets"));
+            .get("/machine-token-secrets", machine_token_secrets::index)
+            .middleware(Throttle::per_minute(60).bucket("machine-token-secrets"));
 
         route.get("/projects", projects::index);
         route.post("/projects", projects::store);
@@ -77,9 +77,6 @@ pub fn routes(route: &mut Router) {
         route.post("/assignments", mcp_assignments::store);
         route.patch("/assignments/{mcp_assignment}", mcp_assignments::update);
         route.delete("/assignments/{mcp_assignment}", mcp_assignments::destroy);
-
-        route.put("/tool-overrides", tool_overrides::upsert);
-        route.delete("/tool-overrides", tool_overrides::destroy);
 
         route.get("/custom-tools", custom_tools::index);
         route.get("/custom-tools/create", custom_tools::create);

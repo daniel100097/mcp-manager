@@ -1,10 +1,18 @@
-import { router, useForm } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import type { CustomToolSummary, EffectiveTool, McpAssignment, McpServer, McpTool, ToolOverride } from '../types';
-import { formatAgent, KNOWN_AGENTS } from './ConnectSnippets';
+import type { CustomToolSummary, EffectiveTool, McpAssignment, McpServer } from '../types';
+import { isLocalServer } from './LocalServerFields';
 import ToolTesterDrawer, { type TestableTool } from './ToolTesterDrawer';
-import { Badge, Button, Card, ConfirmDialog, Field, Input, Select, ToggleSwitch } from './ui';
+import { Badge, Button, Card, ConfirmDialog, ToggleSwitch } from './ui';
+
+/** Something that can be added to a machine or project: an MCP server or a custom tool. */
+interface Addable {
+    key: string;
+    label: string;
+    detail: string;
+    target: { mcp_server_id: number } | { custom_tool_id: number };
+}
 
 export default function ScopePolicyPanel({
     scopeKind,
@@ -12,86 +20,56 @@ export default function ScopePolicyPanel({
     assignments,
     mcpServers,
     customTools = [],
-    mcpTools,
-    toolOverrides,
     effectiveTools,
-    previewAgent,
-    onPreviewAgentChange,
 }: {
     scopeKind: 'machine' | 'project';
     scopeId: number;
     assignments: McpAssignment[];
     mcpServers: McpServer[];
     customTools?: CustomToolSummary[];
-    mcpTools: McpTool[];
-    toolOverrides: ToolOverride[];
     effectiveTools: EffectiveTool[];
-    previewAgent: string;
-    onPreviewAgentChange: (agent: string) => void;
 }) {
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
     const [removingAssignment, setRemovingAssignment] = useState<{ id: number; label: string } | null>(null);
-    const [selectedTarget, setSelectedTarget] = useState('');
-    const [ruleEnabled, setRuleEnabled] = useState('1');
-    const [filterMode, setFilterMode] = useState('all');
-    const [filterList, setFilterList] = useState('');
+    const [addingKey, setAddingKey] = useState<string | null>(null);
+    const [addError, setAddError] = useState<string | null>(null);
 
-    const assignForm = useForm<{
-        mcp_server_id: number | null;
-        custom_tool_id: number | null;
-        machine_id: number | null;
-        project_id: number | null;
-        is_enabled: boolean;
-        agent_filter_mode: string;
-        agent_filter_list: string;
-    }>({
-        mcp_server_id: null,
-        custom_tool_id: null,
-        machine_id: scopeKind === 'machine' ? scopeId : null,
-        project_id: scopeKind === 'project' ? scopeId : null,
-        is_enabled: true,
-        agent_filter_mode: 'all',
-        agent_filter_list: '',
-    });
-
-    const assignedServerIds = new Set(
-        assignments.map((a) => a.mcp_server_id).filter((id): id is number => id !== null),
-    );
-    const assignedCustomIds = new Set(
-        assignments.map((a) => a.custom_tool_id).filter((id): id is number => id !== null),
-    );
-    const unassignedServers = mcpServers.filter((s) => !assignedServerIds.has(s.id));
-    const unassignedCustomTools = customTools.filter((t) => !assignedCustomIds.has(t.id));
-
+    const assignedServerIds = new Set(assignments.map((a) => a.mcp_server_id));
+    const assignedCustomIds = new Set(assignments.map((a) => a.custom_tool_id));
     const serverById = new Map(mcpServers.map((s) => [s.id, s]));
     const customToolById = new Map(customTools.map((t) => [t.id, t]));
-    const overrideByToolId = new Map(toolOverrides.map((ov) => [ov.mcp_tool_id, ov]));
 
-    const submitAssignment = (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!selectedTarget) return;
-        const [kind, rawId] = selectedTarget.split(':');
-        const id = Number.parseInt(rawId, 10);
-        if (Number.isNaN(id)) return;
+    const addable: Addable[] = [
+        ...mcpServers
+            .filter((server) => !assignedServerIds.has(server.id))
+            .map((server) => ({
+                key: `server:${server.id}`,
+                label: server.name,
+                detail: isLocalServer(server) ? 'Local MCP server' : 'MCP server',
+                target: { mcp_server_id: server.id },
+            })),
+        ...customTools
+            .filter((tool) => !assignedCustomIds.has(tool.id))
+            .map((tool) => ({
+                key: `custom:${tool.id}`,
+                label: tool.name,
+                detail: 'Custom tool',
+                target: { custom_tool_id: tool.id },
+            })),
+    ];
 
-        assignForm.transform(() => ({
-            mcp_server_id: kind === 'server' ? id : null,
-            custom_tool_id: kind === 'custom' ? id : null,
-            machine_id: scopeKind === 'machine' ? scopeId : null,
-            project_id: scopeKind === 'project' ? scopeId : null,
-            is_enabled: scopeKind === 'machine' ? true : ruleEnabled === '1',
-            agent_filter_mode: filterMode,
-            agent_filter_list: filterMode === 'all' ? '' : filterList,
-        }));
-        assignForm.post('/assignments', {
-            preserveScroll: true,
-            onSuccess: () => {
-                setSelectedTarget('');
-                setRuleEnabled('1');
-                setFilterMode('all');
-                setFilterList('');
+    const add = (item: Addable) => {
+        setAddingKey(item.key);
+        setAddError(null);
+        router.post(
+            '/assignments',
+            { ...item.target, [scopeKind === 'machine' ? 'machine_id' : 'project_id']: scopeId },
+            {
+                preserveScroll: true,
+                onError: (errors) => setAddError(Object.values(errors)[0] ?? `Could not add ${item.label}.`),
+                onFinish: () => setAddingKey(null),
             },
-        });
+        );
     };
 
     const confirmRemoveAssignment = () => {
@@ -102,46 +80,25 @@ export default function ScopePolicyPanel({
         });
     };
 
-    const setToolOverride = (tool: McpTool, next: boolean) => {
-        router.put(
-            '/tool-overrides',
-            {
-                machine_id: scopeKind === 'machine' ? scopeId : null,
-                project_id: scopeKind === 'project' ? scopeId : null,
-                mcp_tool_id: tool.id,
-                is_enabled: next,
-            },
-            { preserveScroll: true },
-        );
-    };
-
-    const resetToolOverride = (tool: McpTool) => {
-        router.delete('/tool-overrides', {
-            data: {
-                machine_id: scopeKind === 'machine' ? scopeId : null,
-                project_id: scopeKind === 'project' ? scopeId : null,
-                mcp_tool_id: tool.id,
-            },
-            preserveScroll: true,
-        });
-    };
-
     return (
         <div className="flex flex-col gap-6">
             <Card
                 title={
-                    scopeKind === 'machine' ? 'Machine-wide MCP & tool assignments' : 'Project MCP & tool assignments'
+                    scopeKind === 'machine'
+                        ? 'MCP servers & tools on this machine'
+                        : 'MCP servers & tools in this project'
                 }
                 description={
                     scopeKind === 'machine'
-                        ? 'MCP servers and custom tools attached here are available across all projects on this machine unless suppressed per project.'
-                        : 'Attach MCP servers or custom tools to this project (across any machine), or suppress a machine-wide assignment.'
+                        ? 'Available to agents on this machine in every project, unless switched off in a project.'
+                        : 'Available to agents working on this project on any machine. Switch one off to keep a machine-wide server out of this project.'
                 }
             >
-                <div className="flex flex-col gap-5 px-5 pb-5">
+                <div className="flex flex-col gap-4 px-5 pb-5">
                     {assignments.length === 0 ? (
                         <p className="text-[13px] text-zinc-500">
-                            No MCP servers or custom tools assigned to this {scopeKind} yet.
+                            Nothing added to this {scopeKind} yet.
+                            {addable.length > 0 && ' Pick from the list below.'}
                         </p>
                     ) : (
                         <div className="divide-y divide-black/[0.06] rounded-xl border border-black/[0.06]">
@@ -160,24 +117,16 @@ export default function ScopePolicyPanel({
                                         ? `Custom tool #${assignment.custom_tool_id}`
                                         : `Server #${assignment.mcp_server_id}`;
 
-                                const formattedAgents = assignment.agent_filter_list.map(formatAgent).join(', ');
-
                                 return (
                                     <div
                                         key={assignment.id}
                                         className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                                     >
-                                        <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className="font-medium text-zinc-950">{label}</span>
-                                                {assignment.custom_tool_id && <Badge tone="neutral">Custom tool</Badge>}
-                                                {!assignment.is_enabled && <Badge tone="red">Suppressed</Badge>}
-                                                <Badge tone="neutral">
-                                                    {assignment.agent_filter_mode === 'all'
-                                                        ? 'All agents'
-                                                        : `${assignment.agent_filter_mode.replace('_', ' ')}: ${formattedAgents || 'none'}`}
-                                                </Badge>
-                                            </div>
+                                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                            <span className="font-medium text-zinc-950">{label}</span>
+                                            {assignment.custom_tool_id && <Badge tone="neutral">Custom tool</Badge>}
+                                            {server && isLocalServer(server) && <Badge tone="blue">Local</Badge>}
+                                            {!assignment.is_enabled && <Badge tone="red">Off in this project</Badge>}
                                         </div>
 
                                         <div className="flex items-center gap-2">
@@ -191,7 +140,7 @@ export default function ScopePolicyPanel({
                                                             { preserveScroll: true },
                                                         )
                                                     }
-                                                    label={`Toggle ${label}`}
+                                                    label={`Use ${label} in this project`}
                                                 />
                                             )}
                                             <Button
@@ -209,153 +158,51 @@ export default function ScopePolicyPanel({
                         </div>
                     )}
 
-                    {(unassignedServers.length > 0 || unassignedCustomTools.length > 0) && (
-                        <form
-                            onSubmit={submitAssignment}
-                            className="grid gap-3 rounded-xl bg-canvas p-4 sm:grid-cols-3"
-                        >
-                            <Field
-                                label="MCP server or custom tool"
-                                error={assignForm.errors.mcp_server_id || assignForm.errors.custom_tool_id}
-                            >
-                                <Select
-                                    value={selectedTarget}
-                                    onChange={(e) => setSelectedTarget(e.target.value)}
-                                    required
-                                >
-                                    <option value="">Select target…</option>
-                                    {unassignedServers.length > 0 && (
-                                        <optgroup label="MCP Servers">
-                                            {unassignedServers.map((s) => (
-                                                <option key={`server:${s.id}`} value={`server:${s.id}`}>
-                                                    {s.name}
-                                                </option>
-                                            ))}
-                                        </optgroup>
-                                    )}
-                                    {unassignedCustomTools.length > 0 && (
-                                        <optgroup label="Custom Tools">
-                                            {unassignedCustomTools.map((t) => (
-                                                <option key={`custom:${t.id}`} value={`custom:${t.id}`}>
-                                                    {t.name} ({t.exposed_name})
-                                                </option>
-                                            ))}
-                                        </optgroup>
-                                    )}
-                                </Select>
-                            </Field>
-
-                            {scopeKind === 'project' && (
-                                <Field label="Rule">
-                                    <Select value={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.value)}>
-                                        <option value="1">Enable for this project</option>
-                                        <option value="0">Suppress (disable for this project)</option>
-                                    </Select>
-                                </Field>
-                            )}
-
-                            <Field label="Agent filter">
-                                <Select value={filterMode} onChange={(e) => setFilterMode(e.target.value)}>
-                                    <option value="all">All agents</option>
-                                    <option value="allow_only">Allow only…</option>
-                                    <option value="deny_only">Deny only…</option>
-                                </Select>
-                            </Field>
-
-                            <Field label="Agent slugs (comma-separated)" error={assignForm.errors.agent_filter_list}>
-                                <Input
-                                    value={filterList}
-                                    onChange={(e) => setFilterList(e.target.value)}
-                                    placeholder="claude-code, cursor"
-                                    disabled={filterMode === 'all'}
-                                />
-                            </Field>
-
-                            <div className="sm:col-span-3">
-                                <Button
-                                    type="submit"
-                                    size="sm"
-                                    variant="primary"
-                                    disabled={assignForm.processing || !selectedTarget}
-                                >
-                                    <Plus className="size-3.5" />
-                                    Assign
-                                </Button>
+                    {addable.length > 0 && (
+                        <div>
+                            <div className="mb-2 text-xs font-medium text-zinc-500">Available to add</div>
+                            <div className="divide-y divide-black/[0.06] rounded-xl bg-canvas">
+                                {addable.map((item) => (
+                                    <div
+                                        key={item.key}
+                                        className="flex items-center justify-between gap-3 py-1.5 pr-2 pl-4"
+                                    >
+                                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                                            <span className="truncate text-[13px] font-medium text-zinc-900">
+                                                {item.label}
+                                            </span>
+                                            <span className="text-xs text-zinc-500">{item.detail}</span>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            aria-label={`Add ${item.label}`}
+                                            disabled={addingKey !== null}
+                                            onClick={() => add(item)}
+                                        >
+                                            <Plus className="size-4" />
+                                            Add
+                                        </Button>
+                                    </div>
+                                ))}
                             </div>
-                        </form>
+                            {addError && (
+                                <p role="alert" className="mt-2 text-xs text-danger">
+                                    {addError}
+                                </p>
+                            )}
+                        </div>
                     )}
                 </div>
             </Card>
 
-            {mcpTools.length > 0 && (
-                <Card
-                    title="Per-tool overrides"
-                    description={`Override individual MCP tool availability for this ${scopeKind} without modifying server defaults.`}
-                >
-                    <div className="divide-y divide-black/[0.06]">
-                        {mcpTools.map((tool) => {
-                            const ov = overrideByToolId.get(tool.id);
-                            const effectiveEnabled = ov ? ov.is_enabled : tool.is_enabled;
-                            return (
-                                <div
-                                    key={tool.id}
-                                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
-                                >
-                                    <div className="min-w-0">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span className="font-mono text-[13px] font-medium text-zinc-950">
-                                                {tool.exposed_name}
-                                            </span>
-                                            {ov ? (
-                                                <Badge tone="neutral">Overridden</Badge>
-                                            ) : (
-                                                <span className="text-xs text-zinc-500">Inherited</span>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-2.5">
-                                        {ov && (
-                                            <Button size="sm" variant="ghost" onClick={() => resetToolOverride(tool)}>
-                                                Reset
-                                            </Button>
-                                        )}
-                                        <ToggleSwitch
-                                            checked={effectiveEnabled}
-                                            onChange={(next) => setToolOverride(tool, next)}
-                                            label={`Override ${tool.exposed_name}`}
-                                        />
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </Card>
-            )}
-
             <Card
-                title={`Effective tools preview (${effectiveTools.length})`}
-                description="Exact tools exposed for the selected agent. Local tools are only offered through mcp-manager bridge."
-                action={
-                    <Select
-                        aria-label="Preview agent"
-                        value={previewAgent}
-                        onChange={(e) => onPreviewAgentChange(e.target.value)}
-                        className="w-40"
-                    >
-                        {KNOWN_AGENTS.map((agent) => (
-                            <option key={agent.slug} value={agent.slug}>
-                                {agent.label}
-                            </option>
-                        ))}
-                        <option value="unknown">Unknown</option>
-                    </Select>
-                }
+                title={`Tools agents get here (${effectiveTools.length})`}
+                description="Tools switched on at their MCP server, from everything added above. Local tools are only offered through mcp-manager bridge."
             >
                 {effectiveTools.length === 0 ? (
                     <div className="px-6 py-8 text-center text-[13px] text-zinc-500">
-                        No tools are currently exposed for{' '}
-                        <span className="font-medium">{formatAgent(previewAgent)}</span> in this scope.
+                        No tools reach agents in this scope yet.
                     </div>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
@@ -411,8 +258,8 @@ export default function ScopePolicyPanel({
             <ConfirmDialog
                 open={removingAssignment !== null}
                 title={`Remove ${removingAssignment?.label ?? 'assignment'}?`}
-                description={`Agents on this ${scopeKind} will immediately lose access to tools granted by this assignment.`}
-                confirmLabel="Remove assignment"
+                description={`Agents on this ${scopeKind} will immediately lose access to its tools.`}
+                confirmLabel="Remove"
                 onConfirm={confirmRemoveAssignment}
                 onCancel={() => setRemovingAssignment(null)}
             />

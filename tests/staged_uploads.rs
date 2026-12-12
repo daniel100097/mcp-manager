@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use app::models::{
-    ACTIVITY_STATUS_DENIED, AGENT_FILTER_ALL, ActivityLog, AgentSlugList, CustomTool, HostAllowlist, Machine,
-    MachineToken, McpAssignment, StagedUpload, UPLOAD_STATUS_UPLOADED, User, generate_machine_token,
+    ACTIVITY_STATUS_DENIED, ActivityLog, CustomTool, HostAllowlist, Machine, MachineToken, McpAssignment, StagedUpload,
+    UPLOAD_STATUS_UPLOADED, User, generate_machine_token,
 };
 use app::services::gateway::CREATE_UPLOAD_TOOL_NAME;
 use app::services::staged_uploads::uploads_root_dir;
@@ -50,7 +50,7 @@ async fn staged_upload_lifecycle_enforces_exposure_kill_switches_single_use_and_
 
     // 1. Before any upload-capable tool is assigned, `mcp_manager__create_upload` is NOT exposed and calling it is denied.
     let list_before = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {token}"))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({
@@ -65,7 +65,7 @@ async fn staged_upload_lifecycle_enforces_exposure_kill_switches_single_use_and_
     assert!(body_before["result"]["tools"].as_array().unwrap().is_empty());
 
     let denied_call = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {token}"))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({
@@ -116,14 +116,12 @@ async fn staged_upload_lifecycle_enforces_exposure_kill_switches_single_use_and_
         machine_id: Some(machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 
     // 3. `tools/list` strips `x-mcp-upload` from inputSchema, carries it in `_meta`, and exposes `mcp_manager__create_upload`.
     let list_after = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {token}"))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({
@@ -157,7 +155,7 @@ async fn staged_upload_lifecycle_enforces_exposure_kill_switches_single_use_and_
 
     // 4. Call `mcp_manager__create_upload`.
     let create_resp = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .header("authorization", format!("Bearer {token}"))
         .header("mcp-protocol-version", "2025-11-25")
         .json(json!({

@@ -1,8 +1,8 @@
 use app::models::{
-    ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_ERROR, ACTIVITY_STATUS_OK, AGENT_FILTER_ALL,
-    ActivityLog, AgentSlugList, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload,
-    HostAllowlist, LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR,
-    SYNC_STATUS_OK, TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
+    ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_ERROR, ACTIVITY_STATUS_OK, ActivityLog,
+    AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, HostAllowlist,
+    LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR, SYNC_STATUS_OK,
+    TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -24,6 +24,7 @@ async fn device() -> laravel::Result<Device> {
         name: "Bridge",
         token_prefix: generated.prefix,
         token_hash: generated.hash,
+        bound_agent_slug: Some("codex"),
     })
     .await?;
 
@@ -57,8 +58,6 @@ async fn local_server(device: &Device, slug: &str) -> laravel::Result<McpServer>
         machine_id: Some(device.machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 
@@ -347,7 +346,7 @@ async fn bridge_tool_calls_are_authorized_by_policy_and_recorded_with_their_outc
         .json(json!({ "tool": "delete_note", "arguments": { "id": "42" } }))
         .await
         .assert_ok()
-        .assert_json(json!({ "allowed": false, "reason": "Tool `delete_note` is disabled by policy." }));
+        .assert_json(json!({ "allowed": false, "reason": "Tool `delete_note` is disabled on its MCP server." }));
 
     let denied = ActivityLog::first_where(ActivityLog::tool_name.eq("delete_note"))
         .await?

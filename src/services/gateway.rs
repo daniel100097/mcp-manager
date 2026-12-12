@@ -57,7 +57,6 @@ impl GatewayContext {
             user_id: self.user_id,
             machine_id: self.machine_id,
             project_id: self.project_id,
-            agent_slug: self.agent_slug.clone(),
         }
     }
 
@@ -175,7 +174,7 @@ impl ServerHandler for GatewayServerHandler {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("mcp-manager", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine, project, and agent.",
+                "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.",
             )
     }
 

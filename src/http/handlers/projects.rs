@@ -6,15 +6,13 @@ use laravel::validation::{Sometimes, invalid};
 
 use crate::http::handlers::machine_tokens::mcp_endpoint_url;
 use crate::models::{
-    CustomTool, Machine, MachineToken, McpAssignment, McpServer, McpTool, Project, ProjectPolicy, ToolOverride, User,
-    normalize_agent_slug, normalize_project_key,
+    CustomTool, Machine, MachineToken, McpAssignment, McpServer, Project, ProjectPolicy, User, normalize_project_key,
 };
 use crate::services::policy::{self, PolicyInput};
 
 #[laravel::query]
 pub struct ProjectShowQuery {
     pub machine_id: Option<u64>,
-    pub agent: Option<String>,
 }
 
 #[laravel::input]
@@ -122,23 +120,6 @@ pub async fn show(
         })
         .collect();
 
-    let mcp_tools = McpTool::query()
-        .filter(McpTool::user_id.eq(user.id) & McpTool::is_removed_upstream.eq(false))
-        .order_by(McpTool::exposed_name.asc())
-        .get()
-        .await?;
-
-    let tool_overrides = ToolOverride::query()
-        .filter(ToolOverride::user_id.eq(user.id) & ToolOverride::project_id.eq(project.id))
-        .get()
-        .await?;
-
-    let preview_agent = query
-        .agent
-        .as_deref()
-        .and_then(normalize_agent_slug)
-        .unwrap_or_else(|| "claude-code".to_owned());
-
     let preview_machine_id = query
         .machine_id
         .filter(|id| machines.iter().any(|m| m.id == *id))
@@ -149,7 +130,6 @@ pub async fn show(
             user_id: user.id,
             machine_id: mid,
             project_id: Some(project.id),
-            agent_slug: preview_agent.clone(),
         })
         .await?
     } else {
@@ -164,10 +144,7 @@ pub async fn show(
             assignments,
             mcp_servers,
             custom_tools,
-            mcp_tools,
-            tool_overrides,
             effective_tools,
-            preview_agent,
             preview_machine_id,
             "mcp_url" => mcp_endpoint_url(),
         },

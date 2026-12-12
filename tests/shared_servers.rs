@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use app::models::{
-    AGENT_FILTER_ALL, AUTH_MODE_BEARER_TOKEN, AgentSlugList, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET,
-    Credential, CredentialPayload, HostAllowlist, LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer,
-    McpTool, SYNC_STATUS_ERROR, TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
+    AUTH_MODE_BEARER_TOKEN, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload,
+    HostAllowlist, LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR,
+    TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
 };
 use axum::Router as AxumRouter;
 use axum::extract::Request as AxumRequest;
@@ -143,6 +143,7 @@ async fn device() -> laravel::Result<Device> {
         name: "Laptop",
         token_prefix: generated.prefix,
         token_hash: generated.hash,
+        bound_agent_slug: Some("codex"),
     })
     .await?;
 
@@ -326,8 +327,6 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
         machine_id: Some(bob.machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 

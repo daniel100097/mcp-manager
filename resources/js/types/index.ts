@@ -200,16 +200,6 @@ export interface McpAssignment {
     machine_id: number | null;
     project_id: number | null;
     is_enabled: boolean;
-    agent_filter_mode: string;
-    agent_filter_list: string[];
-}
-
-export interface ToolOverride {
-    id: number;
-    machine_id: number | null;
-    project_id: number | null;
-    mcp_tool_id: number;
-    is_enabled: boolean;
 }
 
 export interface CustomToolCredentialBinding {

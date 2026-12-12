@@ -3,7 +3,7 @@ import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
 import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
-import { MachineTokenRow } from '../../components/MachineTokenRow';
+import { MachineTokenRow, useMachineTokenSecrets } from '../../components/MachineTokenRow';
 import { Button, Card, ConfirmDialog, Field, Input, PageHeader, Select } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Machine, MachineToken, Project } from '../../types';
@@ -18,6 +18,7 @@ interface Props {
 export default function TokensIndex({ tokens, machines, projects, mcp_url }: Props) {
     const [selectedMachineId, setSelectedMachineId] = useState<string>(machines[0] ? String(machines[0].id) : '');
     const [revokingToken, setRevokingToken] = useState<MachineToken | null>(null);
+    const secrets = useMachineTokenSecrets(tokens);
 
     return (
         <AppLayout>
@@ -108,6 +109,7 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                             <MachineTokenRow
                                 key={token.id}
                                 token={token}
+                                secret={secrets[token.id]}
                                 showMachine
                                 onRevoke={() => setRevokingToken(token)}
                             />

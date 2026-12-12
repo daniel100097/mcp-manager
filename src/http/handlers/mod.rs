@@ -23,4 +23,3 @@ pub mod settings;
 pub mod staged_uploads;
 pub mod tool_execution_uploads;
 pub mod tool_executions;
-pub mod tool_overrides;

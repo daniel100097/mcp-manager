@@ -529,10 +529,10 @@ export default function McpServersShow({
                 className={isLocalOnly ? 'hidden' : ''}
                 description={
                     isLocal
-                        ? 'Toggle server-level default availability. Local tools run on your machine, so they cannot be tested from here.'
+                        ? 'Switch tools on or off for every machine and project this server is added to. Local tools run on your machine, so they cannot be tested from here.'
                         : server.is_shared
-                          ? 'Toggle server-level default availability or test any tool interactively. Tools you disable here are not offered to other users.'
-                          : 'Toggle server-level default availability or test any tool interactively.'
+                          ? 'Switch tools on or off for every machine and project this server is added to, or test one. Tools you switch off are not offered to other users either.'
+                          : 'Switch tools on or off for every machine and project this server is added to, or test one.'
                 }
                 action={
                     tools.length > 4 ? (
@@ -653,7 +653,7 @@ export default function McpServersShow({
             <ConfirmDialog
                 open={confirmDelete}
                 title={`${isLinked ? 'Remove' : 'Delete'} "${server.name}"?`}
-                description="All synced tools, per-tool overrides, and machine/project assignments for this MCP server will be permanently deleted."
+                description="All synced tools and machine/project assignments for this MCP server will be permanently deleted."
                 confirmLabel={isLinked ? 'Remove server' : 'Delete server'}
                 onConfirm={() => {
                     router.delete(`/mcp-servers/${server.id}`, {

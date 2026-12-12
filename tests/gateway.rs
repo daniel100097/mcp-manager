@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use app::models::{
-    ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, AGENT_FILTER_ALL, ActivityLog, AgentSlugList, AuthInjectionConfig,
-    Machine, MachineToken, McpAssignment, McpServer, McpTool, Project, User, generate_machine_token,
+    ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, ActivityLog, AuthInjectionConfig, Machine, MachineToken, McpAssignment,
+    McpServer, McpTool, Project, User, generate_machine_token,
 };
 use axum::Router as AxumRouter;
 use axum::extract::Request as AxumRequest;
@@ -158,8 +158,6 @@ async fn unified_mcp_gateway_handles_tools_list_call_kill_switches_auto_discover
         machine_id: Some(machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 
@@ -339,7 +337,7 @@ async fn unified_mcp_gateway_handles_tools_list_call_kill_switches_auto_discover
     .await?;
 
     let mismatch_resp = app
-        .post("/mcp?project=other-repo")
+        .post("/mcp?agent=codex&project=other-repo")
         .json(json!({
             "jsonrpc": "2.0",
             "id": 6,
@@ -390,7 +388,7 @@ async fn unified_mcp_gateway_handles_tools_list_call_kill_switches_auto_discover
 
     // 10. Browser Origin header is rejected with 403 (CSRF/DNS-rebinding defense).
     let origin_resp = app
-        .post("/mcp")
+        .post("/mcp?agent=codex")
         .json(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {} }))
         .header("authorization", &auth_header)
         .header("accept", "application/json, text/event-stream")
@@ -400,7 +398,7 @@ async fn unified_mcp_gateway_handles_tools_list_call_kill_switches_auto_discover
 
     // 11. M3: Disabled machine does NOT auto-discover new projects.
     update!(machine { is_enabled: false }).await?;
-    app.post("/mcp?project=should-not-discover")
+    app.post("/mcp?agent=codex&project=should-not-discover")
         .json(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {} }))
         .header("authorization", &auth_header)
         .header("accept", "application/json, text/event-stream")
@@ -437,7 +435,7 @@ async fn mcp_require_2026_rejects_missing_or_older_protocol_version(app: Applica
     let auth_header = format!("Bearer {}", generated.plaintext);
 
     // Missing header -> 400
-    app.post("/mcp")
+    app.post("/mcp?agent=codex")
         .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }))
         .header("authorization", &auth_header)
         .header("accept", "application/json, text/event-stream")
@@ -445,7 +443,7 @@ async fn mcp_require_2026_rejects_missing_or_older_protocol_version(app: Applica
         .assert_status(400);
 
     // Older 2025 header -> 400
-    app.post("/mcp")
+    app.post("/mcp?agent=codex")
         .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
         .header("authorization", &auth_header)
         .header("accept", "application/json, text/event-stream")
@@ -487,6 +485,80 @@ async fn prune_activity_logs_tick_deletes_rows_past_retention(app: Application) 
 
     assert!(ActivityLog::find(old_log.id).await?.is_none());
     assert!(ActivityLog::find(fresh_log.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn gateway_turns_away_clients_that_do_not_name_their_agent(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+    let generated = generate_machine_token();
+    let mut token = create!(MachineToken {
+        user_id: user.id,
+        machine_id: machine.id,
+        name: "Laptop",
+        token_prefix: generated.prefix,
+        token_hash: generated.hash,
+    })
+    .await?;
+    let auth_header = format!("Bearer {}", generated.plaintext);
+    let list_tools = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+
+    let unnamed = app
+        .post("/mcp")
+        .json(list_tools.clone())
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header("user-agent", "some-http-client/1.0")
+        .await;
+    unnamed.assert_status(400);
+    let body: serde_json::Value = unnamed.json();
+    assert!(body["error"].as_str().unwrap_or_default().contains("?agent="));
+    app.assert_database_count("activity_logs", 0).await;
+
+    // A name in the URL, in the header, or a client the gateway recognizes is enough.
+    for (path, header, value) in [
+        ("/mcp?agent=My%20Agent", "x-unused", "1"),
+        ("/mcp", "x-mcp-agent", "my-agent"),
+        ("/mcp", "user-agent", "claude-code/2.1"),
+    ] {
+        app.post(path)
+            .json(list_tools.clone())
+            .header("authorization", &auth_header)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .header(header, value)
+            .await
+            .assert_ok();
+    }
+
+    let named: Vec<Option<String>> = ActivityLog::query()
+        .order_by(ActivityLog::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .map(|log| log.agent_slug)
+        .collect();
+    assert_eq!(
+        named,
+        ["my-agent", "my-agent", "claude-code"].map(|name| Some(name.to_owned()))
+    );
+
+    // A token locked to an agent names every client that uses it.
+    update!(token {
+        bound_agent_slug: Some("codex"),
+    })
+    .await?;
+    app.post("/mcp")
+        .json(list_tools)
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .header("user-agent", "some-http-client/1.0")
+        .await
+        .assert_ok();
 
     Ok(())
 }

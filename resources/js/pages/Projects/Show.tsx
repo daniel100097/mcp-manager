@@ -1,19 +1,11 @@
 import { Form, Head, router } from '@inertiajs/react';
+import { PlugZap } from 'lucide-react';
 import { useState } from 'react';
-import { ConnectSnippets, KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import { ConnectDialog } from '../../components/ConnectDialog';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
 import { Badge, Button, Card, ConfirmDialog, DangerZone, Field, Input, PageHeader, Select } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import type {
-    CustomToolSummary,
-    EffectiveTool,
-    Machine,
-    McpAssignment,
-    McpServer,
-    McpTool,
-    Project,
-    ToolOverride,
-} from '../../types';
+import type { CustomToolSummary, EffectiveTool, Machine, McpAssignment, McpServer, Project } from '../../types';
 
 interface Props {
     project: Project;
@@ -21,10 +13,7 @@ interface Props {
     assignments: McpAssignment[];
     mcp_servers: McpServer[];
     custom_tools: CustomToolSummary[];
-    mcp_tools: McpTool[];
-    tool_overrides: ToolOverride[];
     effective_tools: EffectiveTool[];
-    preview_agent: string;
     preview_machine_id: number | null;
     mcp_url: string;
 }
@@ -35,14 +24,11 @@ export default function ProjectsShow({
     assignments,
     mcp_servers,
     custom_tools,
-    mcp_tools,
-    tool_overrides,
     effective_tools,
-    preview_agent,
     preview_machine_id,
     mcp_url,
 }: Props) {
-    const [agent, setAgent] = useState<string>('claude-code');
+    const [showConnect, setShowConnect] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
 
     return (
@@ -61,6 +47,20 @@ export default function ProjectsShow({
                         <Badge tone="neutral">{project.auto_discovered ? 'Auto-discovered' : 'Manual'}</Badge>
                     </>
                 }
+                actions={
+                    <Button variant="primary" onClick={() => setShowConnect(true)}>
+                        <PlugZap className="size-3.5" />
+                        Connect agent
+                    </Button>
+                }
+            />
+
+            <ConnectDialog
+                open={showConnect}
+                onClose={() => setShowConnect(false)}
+                title={`Connect an agent to ${project.name}`}
+                mcpUrl={mcp_url}
+                projectKey={project.project_key}
             />
 
             <Card title="Project details">
@@ -89,33 +89,6 @@ export default function ProjectsShow({
                 </Form>
             </Card>
 
-            <Card
-                title="Connect snippet for this project"
-                description="Use this config inside the repository—any of your machines can connect with its own MCP_MANAGER_TOKEN."
-            >
-                <div className="flex flex-col gap-4 px-5 pb-5">
-                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Target agent">
-                        {KNOWN_AGENTS.map((item) => (
-                            <button
-                                key={item.slug}
-                                type="button"
-                                aria-pressed={agent === item.slug}
-                                onClick={() => setAgent(item.slug)}
-                                className={`cursor-pointer rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
-                                    agent === item.slug
-                                        ? 'bg-ink text-white'
-                                        : 'bg-canvas text-zinc-700 hover:bg-zinc-200/70'
-                                }`}
-                            >
-                                {item.label}
-                            </button>
-                        ))}
-                    </div>
-
-                    <ConnectSnippets mcpUrl={mcp_url} agent={agent} projectKey={project.project_key} />
-                </div>
-            </Card>
-
             {machines.length > 0 && (
                 <div className="flex items-center justify-end gap-2 text-xs text-zinc-500">
                     <span>Preview machine:</span>
@@ -125,7 +98,7 @@ export default function ProjectsShow({
                         onChange={(e) =>
                             router.get(
                                 `/projects/${project.id}`,
-                                { machine_id: e.target.value, agent: preview_agent },
+                                { machine_id: e.target.value },
                                 { preserveScroll: true, preserveState: true, replace: true },
                             )
                         }
@@ -146,20 +119,7 @@ export default function ProjectsShow({
                 assignments={assignments}
                 mcpServers={mcp_servers}
                 customTools={custom_tools}
-                mcpTools={mcp_tools}
-                toolOverrides={tool_overrides}
                 effectiveTools={effective_tools}
-                previewAgent={preview_agent}
-                onPreviewAgentChange={(nextAgent) =>
-                    router.get(
-                        `/projects/${project.id}`,
-                        {
-                            machine_id: preview_machine_id ?? undefined,
-                            agent: nextAgent,
-                        },
-                        { preserveScroll: true, preserveState: true, replace: true },
-                    )
-                }
             />
 
             <DangerZone
@@ -171,7 +131,7 @@ export default function ProjectsShow({
             <ConfirmDialog
                 open={confirmDelete}
                 title={`Delete "${project.name}"?`}
-                description="All project assignments and per-tool overrides will be deleted, and any tokens locked to this project will be revoked immediately."
+                description="Everything added to this project will be removed from it, and any tokens locked to this project will be revoked immediately."
                 confirmLabel="Delete project"
                 onConfirm={() => {
                     router.delete(`/projects/${project.id}`, {

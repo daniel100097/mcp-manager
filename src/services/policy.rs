@@ -3,16 +3,13 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{
-    CustomTool, McpAssignment, McpServer, McpTool, TRANSPORT_LOCAL_STDIO, ToolOverride, extract_upload_fields,
-};
+use crate::models::{CustomTool, McpAssignment, McpServer, McpTool, TRANSPORT_LOCAL_STDIO, extract_upload_fields};
 
 #[derive(Debug, Clone)]
 pub struct PolicyInput {
     pub user_id: u64,
     pub machine_id: u64,
     pub project_id: Option<u64>,
-    pub agent_slug: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,7 +48,6 @@ pub enum PolicyDenial {
     NotFound,
     ServerDisabled(String),
     NotAssigned(String),
-    AgentFiltered(String),
     ToolDisabled(String),
     NoLongerShared(String),
 }
@@ -64,10 +60,7 @@ impl PolicyDenial {
             Self::NotAssigned(slug) => {
                 format!("`{slug}` is not assigned to this machine or project.")
             }
-            Self::AgentFiltered(agent) => {
-                format!("Agent `{agent}` is not permitted to use this tool.")
-            }
-            Self::ToolDisabled(name) => format!("Tool `{name}` is disabled by policy."),
+            Self::ToolDisabled(name) => format!("Tool `{name}` is disabled on its MCP server."),
             Self::NoLongerShared(slug) => {
                 format!("`{slug}` is a shared MCP server whose owner no longer offers it or this tool.")
             }
@@ -75,7 +68,7 @@ impl PolicyDenial {
     }
 }
 
-/// Evaluates SPEC §7 effective toolset for `(user_id, machine_id, project_id, agent_slug)`.
+/// Evaluates SPEC §7 effective toolset for `(user_id, machine_id, project_id)`.
 pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec<EffectiveTool>> {
     let assignments = McpAssignment::query()
         .filter(McpAssignment::user_id.eq(input.user_id))
@@ -129,31 +122,12 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
             machine_server_assignments.get(&server.id).copied(),
         );
 
-        if let Some((assignment, scope_label)) = resolved_scope
-            && assignment.allows_agent(&input.agent_slug)
-        {
+        if let Some((_, scope_label)) = resolved_scope {
             active_servers.insert(server.id, (server, scope_label));
         }
     }
 
     if !active_servers.is_empty() {
-        let overrides = ToolOverride::query()
-            .filter(ToolOverride::user_id.eq(input.user_id))
-            .get()
-            .await?;
-
-        let mut machine_overrides: HashMap<u64, bool> = HashMap::new();
-        let mut project_overrides: HashMap<u64, bool> = HashMap::new();
-
-        for ov in overrides {
-            if ov.machine_id == Some(input.machine_id) {
-                machine_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
-            }
-            if input.project_id.is_some() && ov.project_id == input.project_id {
-                project_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
-            }
-        }
-
         let tools = McpTool::query()
             .filter(McpTool::user_id.eq(input.user_id) & McpTool::is_removed_upstream.eq(false))
             .order_by(McpTool::exposed_name.asc())
@@ -165,14 +139,7 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
                 continue;
             };
 
-            // Per-tool override precedence: Project override > Machine override > Server default.
-            let is_enabled = project_overrides
-                .get(&tool.id)
-                .copied()
-                .or_else(|| machine_overrides.get(&tool.id).copied())
-                .unwrap_or(tool.is_enabled);
-
-            if !is_enabled {
+            if !tool.is_enabled {
                 continue;
             }
 
@@ -210,12 +177,9 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
             machine_custom_assignments.get(&tool.id).copied(),
         );
 
-        let Some((assignment, scope_label)) = resolved_scope else {
+        let Some((_, scope_label)) = resolved_scope else {
             continue;
         };
-        if !assignment.allows_agent(&input.agent_slug) {
-            continue;
-        }
 
         let upload_fields = extract_upload_fields(&tool.input_schema);
         let wire_schema = tool.wire_input_schema();
@@ -288,13 +252,8 @@ pub async fn authorize_tool_call(
         )
         .await?;
 
-        let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref())
-        else {
+        if resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()).is_none() {
             return Ok(Err(PolicyDenial::NotAssigned(tool.exposed_name)));
-        };
-
-        if !active_assignment.allows_agent(&input.agent_slug) {
-            return Ok(Err(PolicyDenial::AgentFiltered(input.agent_slug.clone())));
         }
 
         return Ok(Ok(ResolvedToolCall::Custom { tool: Box::new(tool) }));
@@ -324,28 +283,7 @@ pub async fn authorize_tool_call(
         return Ok(Err(denial));
     }
 
-    let project_override = match input.project_id {
-        Some(project_id) => ToolOverride::first_where(
-            ToolOverride::user_id.eq(input.user_id)
-                & ToolOverride::project_id.eq(project_id)
-                & ToolOverride::mcp_tool_id.eq(tool.id),
-        )
-        .await?
-        .map(|ov| ov.is_enabled),
-        None => None,
-    };
-
-    let machine_override = ToolOverride::first_where(
-        ToolOverride::user_id.eq(input.user_id)
-            & ToolOverride::machine_id.eq(input.machine_id)
-            & ToolOverride::mcp_tool_id.eq(tool.id),
-    )
-    .await?
-    .map(|ov| ov.is_enabled);
-
-    let effective_enabled = project_override.or(machine_override).unwrap_or(tool.is_enabled);
-
-    if !effective_enabled {
+    if !tool.is_enabled {
         return Ok(Err(PolicyDenial::ToolDisabled(tool.exposed_name)));
     }
 
@@ -410,7 +348,7 @@ async fn offered_shared_sources(servers: &[McpServer]) -> laravel::Result<HashSe
         .collect())
 }
 
-/// Local servers the bridge on this machine should run for the current project and agent.
+/// Local servers the bridge on this machine should run for the current project.
 pub async fn resolve_local_servers(input: &PolicyInput) -> laravel::Result<Vec<McpServer>> {
     let servers = McpServer::query()
         .filter(
@@ -455,12 +393,8 @@ pub async fn check_server_assignment(
     )
     .await?;
 
-    let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()) else {
+    if resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()).is_none() {
         return Ok(Err(PolicyDenial::NotAssigned(server.slug.clone())));
-    };
-
-    if !active_assignment.allows_agent(&input.agent_slug) {
-        return Ok(Err(PolicyDenial::AgentFiltered(input.agent_slug.clone())));
     }
 
     Ok(Ok(()))

@@ -84,7 +84,10 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         }
     }
 
-    let gw_ctx = build_gateway_context(&request, token, user, machine).await?;
+    let gw_ctx = match build_gateway_context(&request, token, user, machine).await? {
+        Ok(gw_ctx) => gw_ctx,
+        Err(response) => return Ok(response),
+    };
 
     let mut http_req = request.into_http();
     http_req.extensions_mut().insert(gw_ctx);
@@ -107,7 +110,7 @@ pub async fn resolve_gateway_context(request: &Request) -> laravel::Result<Resul
         return Ok(Err(response));
     }
 
-    Ok(Ok(build_gateway_context(request, token, user, machine).await?))
+    build_gateway_context(request, token, user, machine).await
 }
 
 pub async fn authenticate_machine_token(
@@ -167,7 +170,7 @@ async fn build_gateway_context(
     token: MachineToken,
     user: User,
     machine: Machine,
-) -> laravel::Result<GatewayContext> {
+) -> laravel::Result<Result<GatewayContext, Response>> {
     let client_ip = Some(request.ip().to_string());
 
     // Resolve agent identity without consuming body (SPEC §5.2).
@@ -183,14 +186,20 @@ async fn build_gateway_context(
     let user_agent = request.header(USER_AGENT).map(ToOwned::to_owned);
 
     let agent_raw = header_agent.clone().or(query_agent.clone()).or(user_agent.clone());
-    let agent_slug = if let Some(bound) = token.bound_agent_slug.clone() {
-        bound
-    } else if let Some(h) = header_agent.as_deref().and_then(normalize_agent_slug) {
-        h
-    } else if let Some(q) = query_agent.as_deref().and_then(normalize_agent_slug) {
-        q
-    } else {
-        infer_agent_from_user_agent(user_agent.as_deref())
+    let named_agent = token
+        .bound_agent_slug
+        .clone()
+        .or_else(|| header_agent.as_deref().and_then(normalize_agent_slug))
+        .or_else(|| query_agent.as_deref().and_then(normalize_agent_slug))
+        .or_else(|| infer_agent_from_user_agent(user_agent.as_deref()));
+    // Every call is attributed to an agent, so a client that cannot be named is turned away before it acts...
+    let Some(agent_slug) = named_agent else {
+        return Ok(Err(Response::new((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "Name the connecting agent: add `?agent=<name>` to the MCP URL, send an `X-MCP-Agent` header, pass `--agent` to `mcp-manager bridge`, or use a machine token locked to an agent.",
+            })),
+        ))));
     };
 
     // Resolve project context (SPEC §5.2 & M3).
@@ -235,7 +244,7 @@ async fn build_gateway_context(
 
     audit::last_seen_buffer().record(token.id, machine.id, project_id, client_ip.clone());
 
-    Ok(GatewayContext {
+    Ok(Ok(GatewayContext {
         user_id: user.id,
         machine_id: machine.id,
         machine_name: machine.name,
@@ -251,7 +260,7 @@ async fn build_gateway_context(
         gateway_paused: user.gateway_paused,
         machine_is_enabled: machine.is_enabled,
         via_bridge: request.header(BRIDGE_HEADER).is_some(),
-    })
+    }))
 }
 
 async fn resolve_or_auto_discover_project(
@@ -323,26 +332,22 @@ fn find_query_param(query: &str, key: &str) -> Option<String> {
     url::form_urlencoded::parse(query.as_bytes()).find_map(|(k, v)| (k == key).then(|| v.into_owned()))
 }
 
-fn infer_agent_from_user_agent(ua: Option<&str>) -> String {
-    let Some(ua) = ua else {
-        return "unknown".to_owned();
-    };
-    let lower = ua.to_ascii_lowercase();
-    if lower.contains("claude") {
-        "claude-code".to_owned()
-    } else if lower.contains("codex") {
-        "codex".to_owned()
-    } else if lower.contains("cursor") {
-        "cursor".to_owned()
-    } else if lower.contains("opencode") {
-        "opencode".to_owned()
-    } else if lower.contains("antigravity") {
-        "antigravity".to_owned()
-    } else if lower.contains("t3") {
-        "t3-code".to_owned()
-    } else {
-        "unknown".to_owned()
-    }
+/// Recognizes the known agents by their `User-Agent`, for clients that do not name themselves.
+fn infer_agent_from_user_agent(user_agent: Option<&str>) -> Option<String> {
+    let lower = user_agent?.to_ascii_lowercase();
+    let known = [
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("cursor", "cursor"),
+        ("opencode", "opencode"),
+        ("antigravity", "antigravity"),
+        ("t3", "t3-code"),
+    ];
+
+    known
+        .into_iter()
+        .find(|(marker, _)| lower.contains(marker))
+        .map(|(_, agent)| agent.to_owned())
 }
 
 fn unauthorized_response(message: &str) -> Response {

@@ -4,10 +4,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::models::{
-    AGENT_FILTER_ALL, CustomTool, Machine, McpAssignment, McpAssignmentPolicy, McpServer, Project, User,
-    is_valid_agent_filter_mode, normalize_agent_filter_list,
-};
+use crate::models::{CustomTool, Machine, McpAssignment, McpAssignmentPolicy, McpServer, Project, User};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -20,28 +17,12 @@ pub struct StoreAssignmentInput {
     pub machine_id: Option<u64>,
     #[serde(default)]
     pub project_id: Option<u64>,
-    #[serde(default = "default_true")]
-    pub is_enabled: bool,
-    #[serde(default)]
-    pub agent_filter_mode: Option<String>,
-    // Optional because the "all agents" form submits an empty list, which arrives as null...
-    #[serde(default)]
-    pub agent_filter_list: Option<String>,
 }
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateAssignmentInput {
-    #[serde(default)]
-    pub is_enabled: Option<bool>,
-    #[serde(default)]
-    pub agent_filter_mode: Option<String>,
-    #[serde(default)]
-    pub agent_filter_list: Option<String>,
-}
-
-fn default_true() -> bool {
-    true
+    pub is_enabled: bool,
 }
 
 pub async fn store(
@@ -96,32 +77,13 @@ pub async fn store(
         }
     }
 
-    let mode = input.agent_filter_mode.as_deref().unwrap_or(AGENT_FILTER_ALL);
-    if !is_valid_agent_filter_mode(mode) {
-        invalid!(agent_filter_mode => "Invalid agent filter mode.");
-    }
-
-    let filter_list = match normalize_agent_filter_list(&[input.agent_filter_list.unwrap_or_default()]) {
-        Ok(list) => list,
-        Err(msg) => invalid!(agent_filter_list => msg),
-    };
-
-    // Machine assignments are always enabled (remove row to unassign); project assignments may disable.
-    let is_enabled = if input.machine_id.is_some() {
-        true
-    } else {
-        input.is_enabled
-    };
-
     let created = create!(McpAssignment {
         user_id: user.id,
         mcp_server_id: input.mcp_server_id,
         custom_tool_id: input.custom_tool_id,
         machine_id: input.machine_id,
         project_id: input.project_id,
-        is_enabled: is_enabled,
-        agent_filter_mode: mode,
-        agent_filter_list: filter_list,
+        is_enabled: true,
     })
     .await;
 
@@ -149,33 +111,11 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     user.authorize(McpAssignmentPolicy::update, &mcp_assignment).await?;
 
-    let mode = input
-        .agent_filter_mode
-        .as_deref()
-        .unwrap_or(&mcp_assignment.agent_filter_mode)
-        .to_owned();
-    if !is_valid_agent_filter_mode(&mode) {
-        invalid!(agent_filter_mode => "Invalid agent filter mode.");
-    }
-
-    let filter_list = match input.agent_filter_list {
-        Some(raw) => match normalize_agent_filter_list(&[raw]) {
-            Ok(list) => list,
-            Err(msg) => invalid!(agent_filter_list => msg),
-        },
-        None => mcp_assignment.agent_filter_list.clone(),
-    };
-
-    let is_enabled = if mcp_assignment.machine_id.is_some() {
-        true
-    } else {
-        input.is_enabled.unwrap_or(mcp_assignment.is_enabled)
-    };
+    // Only a project assignment can be switched off, to keep a machine-wide server out of that project...
+    laravel::abort_unless(mcp_assignment.project_id.is_some(), 404)?;
 
     update!(mcp_assignment {
-        is_enabled: is_enabled,
-        agent_filter_mode: &mode,
-        agent_filter_list: filter_list,
+        is_enabled: input.is_enabled,
     })
     .await?;
 

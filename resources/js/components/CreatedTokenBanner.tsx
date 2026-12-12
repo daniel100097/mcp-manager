@@ -24,7 +24,7 @@ export function CreatedTokenBanner({ mcpUrl, mode = 'remote' }: { mcpUrl: string
     return (
         <Card
             title={`New token created: ${created.name}`}
-            description={`Machine: ${created.machine_name} — copy the secret now, or show it again later from the token list.`}
+            description={`Machine: ${created.machine_name}. The token also stays visible in the token list.`}
             className="ring-1 ring-blue-600/20"
             action={
                 <span className="flex size-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">

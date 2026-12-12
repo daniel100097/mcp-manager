@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use app::bridge::{Bridge, Options, Remote};
 use app::models::{
-    ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, AGENT_FILTER_ALL, ActivityLog,
-    AgentSlugList, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, HostAllowlist,
-    LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR,
-    TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
+    ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, ActivityLog, AuthInjectionConfig,
+    CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, HostAllowlist, LocalServerConfig, Machine,
+    MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR, TRANSPORT_LOCAL_STDIO, User,
+    generate_machine_token,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -66,8 +66,6 @@ async fn assign_local_server(user: &User, machine: &Machine, slug: &str, command
         machine_id: Some(machine.id),
         project_id: None::<u64>,
         is_enabled: true,
-        agent_filter_mode: AGENT_FILTER_ALL,
-        agent_filter_list: AgentSlugList::default(),
     })
     .await?;
 
@@ -147,7 +145,7 @@ async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: A
         .await
         .expect("denial is a tool result");
     assert_eq!(denied.is_error, Some(true));
-    assert_eq!(text_of(&denied), "Tool `echo` is disabled by policy.");
+    assert_eq!(text_of(&denied), "Tool `echo` is disabled on its MCP server.");
     assert!(
         ActivityLog::first_where(ActivityLog::tool_name.eq("echo") & ActivityLog::status.eq(ACTIVITY_STATUS_DENIED))
             .await?
@@ -186,7 +184,7 @@ async fn bridge_passes_local_only_tools_through_without_telling_the_remote(app: 
 
     let url = serve(&app).await;
     let options = Options::parse(
-        ["--url", &url, "--token", &generated.plaintext].map(String::from),
+        ["--url", &url, "--token", &generated.plaintext, "--agent", "codex"].map(String::from),
         |_| None,
     )
     .expect("valid options");
@@ -255,9 +253,13 @@ fn bridge_options_prefer_flags_over_environment_and_accept_the_mcp_endpoint_url(
     let options = Options::parse(["--token=mcpm_mt_flag", "--agent", "codex"].map(String::from), env).unwrap();
     assert_eq!(options.url, "https://mcp.example.com");
     assert_eq!(options.token, "mcpm_mt_flag");
-    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.agent, "codex");
     assert_eq!(options.project.as_deref(), Some("acme-api"));
 
     assert!(Options::parse(Vec::new(), |_| None).is_err());
+
+    // The remote refuses clients it cannot name, so the bridge does not start without an agent name.
+    let unnamed = Options::parse(["--token=mcpm_mt_flag"].map(String::from), env);
+    assert!(unnamed.unwrap_err().contains("--agent"));
     assert!(Options::parse(["--url", "ftp://mcp.example.com"].map(String::from), env).is_err());
 }

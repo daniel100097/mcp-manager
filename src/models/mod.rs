@@ -14,10 +14,7 @@ pub use activity_log::{
     ACTIVITY_STATUS_OK, ACTIVITY_STATUS_TIMEOUT, ActivityLog, ActivityLogPolicy, TARGET_KIND_CUSTOM_TOOL,
     TARGET_KIND_GATEWAY, TARGET_KIND_MCP_SERVER, redact_and_summarize_json, truncate_console_output,
 };
-pub use assignment::{
-    AGENT_FILTER_ALL, AGENT_FILTER_ALLOW_ONLY, AGENT_FILTER_DENY_ONLY, AgentSlugList, McpAssignment,
-    McpAssignmentPolicy, ToolOverride, ToolOverridePolicy, is_valid_agent_filter_mode, normalize_agent_filter_list,
-};
+pub use assignment::{McpAssignment, McpAssignmentPolicy};
 pub use credential::{
     CREDENTIAL_KIND_OAUTH2, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialFactory, CredentialPayload,
     CredentialPolicy, HostAllowlist, OAUTH_STATUS_CONNECTED, OAUTH_STATUS_DISCONNECTED, OAUTH_STATUS_ERROR,

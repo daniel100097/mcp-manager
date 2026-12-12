@@ -19,7 +19,7 @@
    - **Manual pre-creation:** Users can also pre-create a Project and its Project Key in the web UI and connect later.
    - **User-scoped projects:** Projects belong to the User (`UNIQUE(user_id, project_key)`), so a repository's MCP configuration follows you across laptop, devbox, and CI while still inheriting each connecting machine's machine-wide MCPs.
 3. **Centralized Upstream Auth Injection & Secret Isolation:** Upstream remote MCP servers (using **External Provider OAuth 2.1** or **static/custom MCP tokens**) are authenticated **exclusively on the server**. Agents never receive, store, or see real upstream credentials.
-4. **Granular Scoping & Tool Control:** Users attach upstream MCP servers and custom JS tools either **machine-wide** or **project-scoped**, filter them by **agent/client** (e.g., Claude Code, Codex, Cursor, OpenCode, Antigravity), and **toggle individual tools** globally or per machine/project.
+4. **Simple Scoping & Tool Control:** Users add upstream MCP servers and custom JS tools either **machine-wide** or **per project**, and switch individual tools on or off **on their MCP server**. There are no per-agent filters and no per-machine or per-project tool overrides.
 5. **Custom JavaScript MCP Tools + Staged File Uploads:** Users can author lightweight custom MCP tools directly in the web UI using an embedded sandboxed JS runtime (`rquickjs`) to fill gaps in upstream providers (such as **uploading file attachments to YouTrack**). Credentials are injected by Rust into outbound HTTP headers **only** for explicitly allowlisted hosts—never exposed as plaintext strings inside JS—and binary uploads use a **zero-token Staged Upload URL** flow designed to upgrade transparently to local `file_path` arguments when the CLI wrapper is added later.
 6. **Interactive Tool Tester in UI:** Users can test **any** upstream MCP tool or custom JS tool directly from the web UI with a parameter form (flat fields generated from `input_schema` + raw JSON toggle + file picker for upload parameters).
 7. **Full Auditability & Dashboard Visualization:** Every agent and UI playground action is logged in `activity_logs` with secret redaction, timing, outcome, and snapshotted context—surfaced in a clean control-plane dashboard with a 3-column proportional Bézier flow chart ("Who did what"), grouped activity feed, quick-toggle cards, and one-click global **Pause**.
@@ -129,7 +129,7 @@ The application strictly follows standard **Laravel for Rust** conventions (`AGE
   - `bound_agent_slug` (nullable): pins the token to one agent identity.
   - `bound_project_id` (nullable): pins the token to a single project (preventing a restricted "CI runner" token from passing another `?project=<key>` to widen its toolset).
 - **Token format:** `mcpm_mt_<32_random_base62_chars>` (≥ 190 bits of CSPRNG entropy).
-- **Storage & Reveal:** `token_prefix` (first 12 chars), `token_hash` (SHA-256 hex digest, indexed `UNIQUE`, used for verification), and `secret` (`Encrypted<String>`, `#[serde(skip)]`) are persisted. On creation the plaintext token is returned via encrypted `inertia::flash` (with `SESSION_ENCRYPT=true`, never as a regular Inertia page prop which gets cached in browser history) and displayed on redirect with inline copyable Connect snippets. Afterwards the owner can show it again from the token list: `GET /machine-tokens/{machine_token}/secret` (session auth, owner-only, throttled, `Cache-Control: no-store`) returns the decrypted secret on demand. Revoking a token erases `secret`; tokens issued before `secret` existed cannot be shown.
+- **Storage & Display:** `token_prefix` (first 12 chars), `token_hash` (SHA-256 hex digest, indexed `UNIQUE`, used for verification), and `secret` (`Encrypted<String>`, `#[serde(skip)]`) are persisted. On creation the plaintext token is returned via encrypted `inertia::flash` (with `SESSION_ENCRYPT=true`) and displayed on redirect with inline copyable Connect snippets. The token lists always show usable tokens in full: `GET /machine-token-secrets` (session auth, throttled, `Cache-Control: no-store`) returns the decrypted secrets of the user's non-revoked tokens keyed by token id, fetched by the page rather than sent as an Inertia page prop, which browsers keep in their history state. Revoking a token erases `secret`; tokens issued before `secret` existed can only be shown by their prefix.
 - **Verification:** Indexed lookup on `token_hash`, rejecting revoked (`revoked_at IS NOT NULL`) or expired (`expires_at <= now`) tokens with `401 Unauthorized` + `WWW-Authenticate: Bearer`. `last_used_at` and `last_used_ip` are debounced in memory and flushed via a Laravel tick.
 
 ---
@@ -286,8 +286,8 @@ Cached tool definitions discovered from each `mcp_server`.
 | `upstream_name` | `string(255)` | Exact tool name on upstream server; `UNIQUE(mcp_server_id, upstream_name)` |
 | `exposed_name` | `string(40)` | Unique gateway name (`UNIQUE(user_id, exposed_name)`), charset `^[a-z0-9_]{1,40}$` so even with agent prefixes (e.g., `mcp__mcpm__`) total length stays ≤ 64 chars for LLM APIs. Recomputed for all of a user's tools whenever their set of tools changes (§5.3). |
 | `raw_definition` | `json` | Full upstream MCP `Tool` JSON (`description`, `inputSchema`, `title`, `outputSchema`, `icons`, `annotations`, `_meta`) — single source of truth, passed through faithfully |
-| `is_enabled` | `boolean` | **Server-level default** (`true`/`false`, overridable per machine/project in `tool_overrides`) |
-| `is_removed_upstream` | `boolean` | Marks tools absent on last sync without destroying user overrides |
+| `is_enabled` | `boolean` | Whether the tool is offered at all, wherever its server is added. The only per-tool switch. |
+| `is_removed_upstream` | `boolean` | Marks tools absent on last sync without losing the user's switch |
 | `last_seen_at` | `timestamp` | |
 | `created_at`, `updated_at` | `timestamps` | |
 
@@ -347,7 +347,7 @@ Short-lived binary uploads staged by agents (or by the Web UI Tool Tester) for z
 
 ---
 
-### 4.5 Scoping, Agent Rules & Per-Tool Overrides
+### 4.5 Scoping
 
 #### `mcp_assignments`
 Attaches an `McpServer` or `CustomTool` to **either** a Machine (`machine_id IS NOT NULL`, machine-wide) **or** a Project (`project_id IS NOT NULL`, project-scoped across any machine).
@@ -361,15 +361,9 @@ Attaches an `McpServer` or `CustomTool` to **either** a Machine (`machine_id IS 
 | `machine_id` | `foreign_id NULL` | Composite FK `(machine_id, user_id) -> machines(id, user_id)` `cascade_on_delete()` |
 | `project_id` | `foreign_id NULL` | Composite FK `(project_id, user_id) -> projects(id, user_id)` `cascade_on_delete()` |
 | `is_enabled` | `boolean` | Machine-scope assignments are always active (`is_enabled = true`; remove row to unassign). Project-scope assignments may set `is_enabled = false` to suppress a machine-wide assignment for that project. |
-| `agent_filter_mode` | `string(16)` | `all` (default) \| `allow_only` \| `deny_only` |
-| `agent_filter_list` | `json` | Normalized agent slugs, e.g. `["claude-code", "cursor"]` |
 | `created_at`, `updated_at` | `timestamps` | `CHECK((mcp_server_id IS NULL) != (custom_tool_id IS NULL))` + `CHECK((machine_id IS NULL) != (project_id IS NULL))` + 4 standard `table.unique(...)` constraints: `(machine_id, mcp_server_id)`, `(machine_id, custom_tool_id)`, `(project_id, mcp_server_id)`, `(project_id, custom_tool_id)` |
 
-#### `tool_overrides`
-Per-scope enable/disable overrides for individual `mcp_tools`, stored **independently** of `mcp_assignments` so toggling one tool on a project never requires creating a project assignment row or altering agent filters.
-
-| Column | Laravel Schema Type | Notes |
-| --- | --- | --- |
+--- | --- | --- |
 | `id` | `id` | |
 | `user_id` | `foreign_id -> users(id)` | `cascade_on_delete()`, indexed |
 | `machine_id` | `foreign_id NULL` | Composite FK `(machine_id, user_id) -> machines(id, user_id)` `cascade_on_delete()` |
@@ -440,14 +434,15 @@ Intentionally has **no foreign key constraints** (keeping indexed IDs + snapshot
      1. `machine_token.bound_agent_slug` (server-enforced when set).
      2. `X-MCP-Agent` header.
      3. `?agent=<slug>` query parameter (always included in Connect snippets!).
-     4. `User-Agent` heuristic fallback → `"unknown"`.
-   - *Security note:* Unbound agent headers/params are client-reported DX filters, not a security boundary. Users needing strict per-agent or per-project isolation create a dedicated Machine Token with `bound_agent_slug` and/or `bound_project_id`.
+     4. `User-Agent` of a known agent (Claude Code, Codex, Cursor, OpenCode, Antigravity, T3 Code).
+   - **A name is required.** A request whose agent cannot be named by any of these is rejected with `400` and an explanation before it resolves a project or reaches the gateway, so no activity is ever attributed to an unknown agent. `mcp-manager bridge` refuses to start without `--agent`/`MCP_MANAGER_AGENT` for the same reason.
+   - *Security note:* Unbound agent headers/params are client-reported and only used to attribute activity; they are not a security boundary. Users needing strict per-project isolation create a dedicated Machine Token with `bound_project_id`.
 
 ### 5.3 Tool Namespacing & Routing
 - Every `mcp_tool` and `custom_tool` stores a user-unique `exposed_name` (≤ 40 chars, `^[a-z0-9_]{1,40}$`).
 - **MCP tools keep their own name.** The exposed name is the sanitized upstream name (non-alphanumeric chars collapsed to `_`, trimmed), e.g. `netbird_api_request`. Only when several of the user's tools share that name do all of them get their server's slug in front: `youtrack__list_issues` and `linear__list_issues`. Sanitized names never contain `__`, so plain names, prefixed names, `custom__<tool_slug>`, and the built-in `mcp_manager__*` tools cannot collide. Reserved prefixes (checked after normalization): `custom`, `mcp_manager`.
 - **Fitting 40 chars:** a prefixed name that is too long gives up prefix before tool name: the slug is cut back to whole words (at least 4 chars, never to a reserved prefix). If the tool name itself does not fit, it is cut behind a prefix of at most 12 chars and gets `_<6-char-sha256-of-slug-and-upstream-name>` to stay unique; the same suffix resolves any remaining collision.
-- **Names follow the current set of tools** (`actions::mcp_servers::refresh_tool_names`): after every tool sync, bridge tool report, shared-tool refresh, and server deletion, all of the user's MCP tool names are recomputed and changed ones renamed in one transaction. So a tool gains its prefix when a second server brings the same name and loses it when it is unique again; overrides and toggles reference tool ids and survive. The bridge applies the same rules to local-only tools, treating the names the remote lists as taken.
+- **Names follow the current set of tools** (`actions::mcp_servers::refresh_tool_names`): after every tool sync, bridge tool report, shared-tool refresh, and server deletion, all of the user's MCP tool names are recomputed and changed ones renamed in one transaction. So a tool gains its prefix when a second server brings the same name and loses it when it is unique again; the tool's switch stays with it. The bridge applies the same rules to local-only tools, treating the names the remote lists as taken.
 - `tools/call` routes strictly by exact `(user_id, exposed_name)` lookup, re-evaluates policy on every call, and forwards the original `upstream_name` to the upstream server.
 - In `tools/list`, custom tool schemas strip the internal `"x-mcp-upload"` property from `inputSchema` (strict MCP/JSON-Schema compatibility) and carry upload field names in `_meta["io.mcp-manager/uploadFields"]`.
 
@@ -475,20 +470,20 @@ Intentionally has **no foreign key constraints** (keeping indexed IDs + snapshot
     - Dispatches `SyncMcpToolsJob` upon callback completion.
 
 ### 5.5 Local Bridge (`mcp-manager bridge`)
-Some MCP servers only exist on a developer machine (a stdio command with access to local files or apps). They are registered in the web UI like any other MCP server, with `transport_mode = local_stdio`, and get the same assignments, agent filters, per-tool toggles, kill switches, and activity log. Only execution happens on the machine.
+Some MCP servers only exist on a developer machine (a stdio command with access to local files or apps). They are registered in the web UI like any other MCP server, with `transport_mode = local_stdio`, and get the same assignments, tool switches, kill switches, and activity log. Only execution happens on the machine.
 
 - **One binary, two modes:** `mcp-manager bridge` is dispatched in `main` before the web application boots, so a developer machine needs no database, `.env`, or `APP_KEY`. It reads `--url`/`MCP_MANAGER_URL`, `--token`/`MCP_MANAGER_TOKEN`, and optionally `--agent`/`MCP_MANAGER_AGENT` and `--project`/`MCP_MANAGER_PROJECT`.
 - **Agent side:** the agent launches the bridge as a stdio MCP server (Connect page → "Local bridge" snippets). The bridge identifies itself to the remote with the machine token plus `X-MCP-Bridge`, `X-MCP-Agent`, `X-MCP-Project`, and `X-MCP-Project-Path`, so the remote resolves the same `GatewayContext` as for direct `/mcp` clients.
-- **Startup and `tools/list`:** the bridge loads `GET /bridge/servers` (the enabled local servers assigned to this machine or project and allowed for this agent, including environment and the injected credential secret), starts each command as a child process, and reports its tools with `PUT /bridge/servers/{mcp_server}/tools` (stored as regular `mcp_tools`; a failed start is reported as the server's sync error). It then returns the remote's policy-filtered `tools/list`. Every `tools/list` repeats this reconciliation, so a changed definition restarts its child and a removed one stops it.
+- **Startup and `tools/list`:** the bridge loads `GET /bridge/servers` (the enabled local servers assigned to this machine or project, including environment and the injected credential secret), starts each command as a child process, and reports its tools with `PUT /bridge/servers/{mcp_server}/tools` (stored as regular `mcp_tools`; a failed start is reported as the server's sync error). It then returns the remote's policy-filtered `tools/list`. Every `tools/list` repeats this reconciliation, so a changed definition restarts its child and a removed one stops it.
 - **Local tools are bridge-only:** `POST /mcp` lists tools of local servers only for requests carrying `X-MCP-Bridge`, marked with `_meta["io.mcp-manager/local"] = { server_id, upstream_name }` (stripped by the bridge before the agent sees them). A direct `tools/call` for a local tool is denied with a hint to connect through the bridge, and the web Tool Tester refuses local tools.
 - **`tools/call`:** remote tools are forwarded to `POST /mcp` unchanged. For a local tool the bridge calls `POST /bridge/tool-calls` first: the remote applies kill switches and `authorize_tool_call`, logs a denial or opens an `activity_logs` row (`source = local_bridge`, redacted arguments) and returns `{ allowed, call_id, server_id, upstream_name, timeout_ms }`. The bridge runs the tool on its child process and closes the row with `PATCH /bridge/tool-calls/{call_id}` (`status`, `duration_ms`, `response_bytes`). A row whose bridge never reports back stays an `error` saying so. Tool results never leave the machine.
-- **Local-only servers:** with `local_config.local_only` the remote still defines how the server is launched and where (assignments, agent filter, enable switch, pause), but learns nothing else. The bridge neither reports the server's tools or start failures nor asks about or reports its calls; `PUT /bridge/servers/{mcp_server}/tools` rejects such a server, and switching a server to local-only deletes the `mcp_tools` it reported before. The bridge names the tools itself (`<server_slug>__<tool>`, kept clear of the remote's names) and appends them to `tools/list`. There are no per-tool toggles and no activity log for these servers. Because no call is authorized remotely, the bridge re-reads `GET /bridge/servers` before a local-only call when its last look is older than 30 seconds, so disabling, unassigning, or pausing stops the server shortly after.
+- **Local-only servers:** with `local_config.local_only` the remote still defines how the server is launched and where (assignments, enable switch, pause), but learns nothing else. The bridge neither reports the server's tools or start failures nor asks about or reports its calls; `PUT /bridge/servers/{mcp_server}/tools` rejects such a server, and switching a server to local-only deletes the `mcp_tools` it reported before. The bridge names the tools itself (`<server_slug>__<tool>`, kept clear of the remote's names) and appends them to `tools/list`. There are no per-tool toggles and no activity log for these servers. Because no call is authorized remotely, the bridge re-reads `GET /bridge/servers` before a local-only call when its last look is older than 30 seconds, so disabling, unassigning, or pausing stops the server shortly after.
 - **Trust model:** enforcement for local tools is cooperative, because the bridge and the local server both run under the developer's account. Commands and environment are defined on the remote and run without a local confirmation step, so anyone who controls the web account can run commands on machines that run the bridge. Credential secrets attached to a local server are delivered to machine tokens of assigned machines.
 
 ### 5.6 Shared MCP Servers
 An owner can offer a remote MCP server to every other user of the instance (`POST`/`DELETE /mcp-servers/{mcp_server}/share`). Only the owner can edit it, delete it, or manage its credentials.
 
-- **Linked servers keep tenant isolation intact:** another user adds a shared server with `POST /mcp-servers/{mcp_server}/links`. This creates a server row in *their* account (`linked_server_id` → the shared server) with its own slug and its own copies of the offered tools, so their assignments, agent filters, per-tool defaults, and overrides all reference rows they own. No composite foreign key is loosened, and exposed tool names stay unique per user.
+- **Linked servers keep tenant isolation intact:** another user adds a shared server with `POST /mcp-servers/{mcp_server}/links`. This creates a server row in *their* account (`linked_server_id` → the shared server) with its own slug and its own copies of the offered tools, so their assignments and tool switches all reference rows they own. No composite foreign key is loosened, and exposed tool names stay unique per user.
 - **What other users see:** shared servers they have not added appear under "Shared with you" with name, owner, endpoint host, and tool count. A linked server shows the owner's name and endpoint host only (never the full URL, auth mode, or credential), and accepts no changes besides its enable switch and removal.
 - **Execution:** `authorize_tool_call` and the Tool Tester resolve a linked server to its shared source (`policy::connection_server`) and call upstream through the owner's server and credentials. Activity is logged for the calling user only.
 - **The owner's switches apply to everyone:** a linked server works only while its source is shared and enabled, and a tool only while the owner has it enabled and it still exists upstream; this is checked on every `tools/list` and `tools/call`. Linked tool copies are refreshed when the owner syncs, toggles a tool, or changes sharing, and on the linked server's "Refresh tools". After the owner stops sharing, linked servers remain in other accounts but are unavailable until the server is shared again. Deleting the shared server deletes its linked servers.
@@ -572,7 +567,7 @@ export default async function (args, ctx) {
 
 ## 7. Policy, Kill Switches & Effective Tool Resolution Engine
 
-Given `(user_id, machine_id, project_id: Option<u64>, agent_slug: &str)`, the resolver evaluates:
+Given `(user_id, machine_id, project_id: Option<u64>)`, the resolver evaluates:
 
 1. **Kill Switches (Checked Uncached on Every `/mcp` & Upload Request):**
    - If `user.gateway_paused == true` OR `machine.is_enabled == false`:
@@ -580,19 +575,12 @@ Given `(user_id, machine_id, project_id: Option<u64>, agent_slug: &str)`, the re
      - `tools/call`, `mcp_manager__create_upload`, and `PUT /uploads/{public_id}` are **immediately rejected** with a clear MCP tool error (`"Gateway is currently paused"` / `"This machine is disabled in mcp-manager"`) and logged with `status = 'denied'`.
 2. **Global Target Kill-Switch:** If `mcp_server.is_enabled == false` (or `custom_tool.is_enabled == false`), it is never available anywhere.
 3. **Scope Resolution (Machine vs. Project):**
-   - Load active `machine_assignment` (`machine_id = req.machine_id`) and optional `project_assignment` (`project_id = req.project_id`).
-   - If `project_assignment` exists with `is_enabled == false` → target is explicitly suppressed for this project.
-   - If `project_assignment` exists with `is_enabled == true` → target is active using `project_assignment`'s own `agent_filter_mode` (`all` | `allow_only` | `deny_only`).
-   - Otherwise, if `machine_assignment` exists → target is active using `machine_assignment`'s `agent_filter_mode`.
-   - Otherwise → target is not assigned (not available).
-4. **Agent Filter Check:**
-   - `all` → allowed; `allow_only` → allowed iff `agent_slug` in list; `deny_only` → allowed iff `agent_slug` not in list.
-5. **Per-Tool Resolution (for `mcp_server` targets):**
-   - Skip tools where `mcp_tool.is_removed_upstream == true`.
-   - Most specific wins:
-     1. Project `tool_overrides` row `(project_id, mcp_tool_id)` if present (intentionally allows enabling a specific tool on Project X even if disabled by default on the server or machine).
-     2. Machine `tool_overrides` row `(machine_id, mcp_tool_id)` if present.
-     3. Server default `mcp_tool.is_enabled`.
+   - Load `machine_assignment` (`machine_id = req.machine_id`) and optional `project_assignment` (`project_id = req.project_id`).
+   - If `project_assignment` exists with `is_enabled == false` → the target is switched off for this project, even if the machine has it.
+   - If `project_assignment` exists with `is_enabled == true`, or otherwise `machine_assignment` exists → the target is available.
+   - Otherwise → the target is not added here (not available).
+4. **Per-Tool Switch (for `mcp_server` targets):** a tool is offered iff `mcp_tool.is_enabled == true` and `mcp_tool.is_removed_upstream == false`. The switch lives on the server and applies wherever the server is added.
+5. **Shared Servers:** tools of a linked server additionally require that its owner still offers the server and the tool (§5.6).
 6. **Conditional Built-in Upload Tool:** Include `mcp_manager__create_upload` iff at least one effective tool has an `"x-mcp-upload": true` field.
 7. **Enforcement:** `tools/list` returns only effective tools; `tools/call` re-evaluates all rules before executing and logs denied attempts synchronously.
 
@@ -649,12 +637,12 @@ The UI follows a calm, high-clarity light control-plane aesthetic:
 | **Machines** | `GET/POST /machines`, `GET/PATCH/DELETE /machines/{machine}` | `machines` | `Machines/Index`, `Machines/Show` (tabs: Overview & Connect, Tokens, Machine-wide MCPs, Effective Tools + Tester) |
 | **Shared MCP Servers** | `POST/DELETE /mcp-servers/{mcp_server}/share`, `POST /mcp-servers/{mcp_server}/links` | `mcp_server_shares`, `mcp_server_links` | `McpServers/Show` (owner's "Share with all users" switch; read-only linked server view), `McpServers/Index` ("Shared with you") |
 | **Local MCP Servers** | `POST /local-mcp-servers`, `PATCH /local-mcp-servers/{mcp_server}` | `local_mcp_servers` | `McpServers/Create` ("Local (stdio via bridge)" form), `McpServers/Show` (launch settings; list, toggles, and deletion are shared with remote servers) |
-| **Token Management** | `GET /tokens`, `POST /machines/{machine}/tokens`, `DELETE /machine-tokens/{token}`, `GET /machine-tokens/{token}/secret` | `machine_tokens`, `machine_token_secrets` | `Tokens/Index` (all tokens across machines, optional `bound_agent_slug` & `bound_project_id`, reveal on creation via encrypted `inertia::flash`, "Show token" on demand, revoke) |
+| **Token Management** | `GET /tokens`, `POST /machines/{machine}/tokens`, `DELETE /machine-tokens/{token}`, `GET /machine-token-secrets` | `machine_tokens`, `machine_token_secrets` | `Tokens/Index` (all tokens across machines shown in full with copy, optional `bound_agent_slug` & `bound_project_id`, revoke) |
 | **Connect Flow** | `GET /machines/{machine}/connect` (`?project=...`) | `machine_connections::show` | `Machines/Connect` (agent selector: Claude Code, Codex, Cursor, OpenCode, Antigravity, T3 Code, Generic HTTP; always includes `?agent=<slug>`, optional `?project=<key>` where client supports per-project configs; offers env-var snippets like `${MCP_MANAGER_TOKEN}` / `bearer_token_env_var` AND inline-token snippets during one-time creation for GUI-launched apps) |
-| **Projects** | `GET/POST /projects`, `GET/PATCH/DELETE /projects/{project}` | `projects` | `Projects/Index` (`Auto-discovered` vs `Manual` badges), `Projects/Show` (project MCP assignments, per-tool overrides, Effective Tools preview + Tester with machine/agent selector, connect snippet) |
+| **Projects** | `GET/POST /projects`, `GET/PATCH/DELETE /projects/{project}` | `projects` | `Projects/Index` (`Auto-discovered` vs `Manual` badges), `Projects/Show` (servers and tools added to the project with one-click "Add", per-project off switch, the tools agents get + Tester with machine selector, connect snippets in a modal behind "Connect agent") |
 | **MCP Servers** | `GET/POST /mcp-servers`, `GET/PATCH/DELETE /mcp-servers/{server}` | `mcp_servers` | `McpServers/Index`, `McpServers/Create`, `McpServers/Show` (auth injection config, OAuth Connect button, Sync status, Tools list with per-tool default toggles + **Test Tool** drawer) |
 | **MCP Sub-Resources** | `POST /mcp-servers/{server}/sync`, `GET /mcp-servers/{server}/oauth/redirect`, `GET /mcp-servers/oauth/callback`, `PATCH /mcp-tools/{tool}` | `mcp_server_syncs`, `mcp_server_oauth`, `mcp_tools` | Redirects back with flash status |
-| **Assignments & Overrides** | `POST /assignments`, `PATCH/DELETE /assignments/{assignment}`, `PUT/DELETE /tool-overrides` | `mcp_assignments`, `tool_overrides` | Inline controls on `Machines/Show` and `Projects/Show` |
+| **Assignments** | `POST /assignments` (`{ mcp_server_id \| custom_tool_id, machine_id \| project_id }`), `PATCH /assignments/{assignment}` (`{ is_enabled }`, project assignments only), `DELETE /assignments/{assignment}` | `mcp_assignments` | Inline list with "Add" buttons on `Machines/Show` and `Projects/Show` |
 | **Custom JS Tools** | `GET/POST /custom-tools`, `GET/PATCH/DELETE /custom-tools/{tool}` | `custom_tools` | `CustomTools/Index`, `CustomTools/Edit` (code editor, visual parameter builder + raw JSON Schema string editor with `"x-mcp-upload"` toggle, credential binding + `allowed_hosts`, inline **Test Tool** panel) |
 | **Interactive Tool Tester** | `POST /tool-executions` (`Timeout::after(90.seconds())`, accepts raw JSON `arguments_json` string to avoid `TrimStrings` mutation), `POST /tool-executions/uploads` (`LimitUploads::megabytes(50)`) | `tool_executions`, `tool_execution_uploads` | Reusable `<ToolTesterDrawer />` embedded in `McpServers/Show`, `CustomTools/Edit`, `Machines/Show`, `Projects/Show` — flat typed form fields from `input_schema` (`string`/`number`/`boolean`/`enum` + native file picker for `"x-mcp-upload": true`) plus a raw JSON editor for complex nested inputs; executes via real server-side auth injection / JS sandbox, displays structured result, `isError`, latency, & `console`, and logs to `activity_logs` (`source = 'web_playground'`) |
 | **Credentials Vault** | `GET/POST /credentials`, `PATCH/DELETE /credentials/{credential}` | `credentials` | `Credentials/Index` (manage static secrets with `allowed_hosts`, inspect OAuth statuses — refuses deletion while referenced) |
@@ -698,10 +686,10 @@ The UI follows a calm, high-clarity light control-plane aesthetic:
 
 ### Phase 3: Unified MCP Gateway (`POST /mcp`), Scoping, Audit Logs & Dashboard Flow Chart
 - **First step (Pre-Spike):** Compile & test `rmcp` 3.x `StreamableHttpService::handle(req)` inside a Laravel for Rust `routing.routes(...)` handler, capturing `laravel::context::Context::current()` in the service factory and scoping every `ServerHandler` method, verifying DB/crypt access and fixture visibility under `#[laravel::test]`.
-- Migrations + models for `mcp_assignments`, `tool_overrides`, `activity_logs`.
+- Migrations + models for `mcp_assignments`, `activity_logs` (the original `tool_overrides` table and assignment agent filters were removed later).
 - `MachineTokenMiddleware` (uncached `gateway_paused` / `machine.is_enabled`, `WWW-Authenticate: Bearer`, `bound_agent_slug` / `bound_project_id`), in-memory rate limiter, lowercase Project Key auto-discovery (`insert_or_ignore`).
 - `rmcp` 3.x downstream `ServerHandler` (`with_legacy_session_mode(false)`, `with_json_response(true)`, `allowed_hosts`, `.enforce_origin_validation()`).
-- Policy resolution engine, direct `activity_logs` writes + Laravel tick flusher for debounced `last_used_at`/`last_seen_at` + chunked retention tick, Assignments & Tool Overrides UI, Effective Tools preview + Tester, Activity Logs UI, and Dashboard `<ActivityFlowChart />` + grouped `"Recent activity"`.
+- Policy resolution engine, direct `activity_logs` writes + Laravel tick flusher for debounced `last_used_at`/`last_seen_at` + chunked retention tick, Assignments UI, Effective Tools preview + Tester, Activity Logs UI, and Dashboard `<ActivityFlowChart />` + grouped `"Recent activity"`.
 
 ### Phase 4: Custom JavaScript MCP Tools (`rquickjs`) & Staged Uploads
 - Migrations + models for `custom_tools`, `custom_tool_credentials`, `staged_uploads`.
