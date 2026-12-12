@@ -1,21 +1,53 @@
-use laravel::auth::{Authenticatable, RememberToken};
+use laravel::auth::{Access, Authenticatable, MustVerifyEmail, RememberToken, policy};
 use laravel::hash::PasswordHash;
-use laravel::model::{Faker, IntoCreate, create, factory, model};
+use laravel::mail::Address;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
+use crate::models::{Machine, Project};
+
 #[model]
-#[derive(Authenticatable)]
+#[derive(Authenticatable, MustVerifyEmail)]
 pub struct User {
     pub id: u64,
     pub name: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
     #[serde(skip)]
-    pub password: PasswordHash,
+    pub password: Option<PasswordHash>,
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
+    #[default]
+    pub gateway_paused: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+
+    #[has_many]
+    pub identities: HasMany<UserIdentity>,
+    #[has_many]
+    pub machines: HasMany<Machine>,
+    #[has_many]
+    pub projects: HasMany<Project>,
+}
+
+impl User {
+    pub fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    pub fn first_name(&self) -> &str {
+        self.name
+            .split_whitespace()
+            .next()
+            .filter(|part| !part.is_empty())
+            .unwrap_or(&self.name)
+    }
+}
+
+impl From<&User> for Address {
+    fn from(user: &User) -> Self {
+        Address::new(&user.email).with_name(&user.name)
+    }
 }
 
 #[factory(User)]
@@ -33,5 +65,36 @@ impl UserFactory {
 
     pub fn unverified(self) -> Self {
         self.state(|user, _| user.email_verified_at(None::<Timestamp>))
+    }
+
+    pub fn without_password(self) -> Self {
+        self.state(|user, _| user.password(None::<PasswordHash>))
+    }
+}
+
+#[model]
+pub struct UserIdentity {
+    pub id: u64,
+    pub user_id: u64,
+    pub provider: String,
+    pub provider_subject: String,
+    pub provider_email: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+}
+
+pub struct UserIdentityPolicy;
+
+#[policy]
+impl UserIdentityPolicy {
+    pub fn delete(user: &User, identity: &UserIdentity) -> Access {
+        if user.id == identity.user_id {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        }
     }
 }

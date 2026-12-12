@@ -1,1 +1,9 @@
+pub mod auth;
+pub mod dashboard;
+pub mod gateway_pauses;
+pub mod machine_connections;
+pub mod machine_tokens;
+pub mod machines;
+pub mod projects;
+pub mod settings;
 pub mod welcome;
