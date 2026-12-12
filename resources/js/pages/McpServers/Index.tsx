@@ -63,7 +63,7 @@ export default function McpServersIndex({ servers }: Props) {
                             >
                                 <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                        <span className="flex size-7 items-center justify-center rounded-lg bg-[#f7f7f8] text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                        <span className="flex size-7 items-center justify-center rounded-lg bg-canvas text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
                                             <Plug className="size-3.5" />
                                         </span>
                                         <Link

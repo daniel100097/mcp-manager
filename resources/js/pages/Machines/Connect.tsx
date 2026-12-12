@@ -1,8 +1,10 @@
-import { Head, Link } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
+import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
+import { ConnectSnippets, formatAgent, KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
+import { Button, Card, Field, Input, PageHeader } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import { ConnectSnippets, KNOWN_AGENTS } from '../../components/ConnectSnippets';
-import { Card, Input } from '../../components/ui';
 import type { Machine, MachineToken, Project } from '../../types';
 
 interface Props {
@@ -16,50 +18,64 @@ interface Props {
 export default function MachinesConnect({ machine, tokens, projects, initial_project_key, mcp_url }: Props) {
     const [agent, setAgent] = useState<string>('claude-code');
     const [projectKey, setProjectKey] = useState<string>(initial_project_key ?? '');
+    const [issuing, setIssuing] = useState(false);
+
+    const createTokenForAgent = () => {
+        setIssuing(true);
+        const boundProject = projects.find((p) => p.project_key === projectKey.trim().toLowerCase());
+        router.post(
+            `/machines/${machine.id}/tokens`,
+            {
+                name: `${formatAgent(agent)} on ${machine.name}`,
+                bound_agent_slug: agent === 'generic' ? '' : agent,
+                bound_project_id: boundProject ? boundProject.id : null,
+            },
+            {
+                preserveScroll: true,
+                onFinish: () => setIssuing(false),
+            },
+        );
+    };
 
     return (
         <AppLayout>
             <Head title={`Connect · ${machine.name}`} />
 
-            <header>
-                <p className="text-[13px] text-zinc-500">
-                    <Link href="/machines" className="hover:text-zinc-950">
-                        Machines
-                    </Link>{' '}
-                    /{' '}
-                    <Link href={`/machines/${machine.id}`} className="hover:text-zinc-950">
-                        {machine.name}
-                    </Link>{' '}
-                    / Connect
-                </p>
-                <h1 className="mt-0.5 text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                    Connect agents on {machine.name}
-                </h1>
-                <p className="mt-1 text-[13px] text-zinc-500">
-                    Point your agent at the unified remote MCP endpoint. Any new project key automatically appears under
-                    Projects on first connection.
-                </p>
-            </header>
+            <PageHeader
+                backHref={`/machines/${machine.id}`}
+                backLabel={machine.name}
+                title={`Connect agents on ${machine.name}`}
+                subtitle="Point your agent at the unified remote MCP endpoint. Any new project key automatically appears under Projects on first connection."
+                actions={
+                    <Button variant="primary" disabled={issuing} onClick={createTokenForAgent}>
+                        <KeyRound className="size-3.5" />
+                        {issuing ? 'Creating token…' : `Create token for ${formatAgent(agent)}`}
+                    </Button>
+                }
+            />
+
+            <CreatedTokenBanner mcpUrl={mcp_url} />
 
             <Card
-                title="1. Choose agent & optional project"
+                title="Choose agent and optional project"
                 description={
                     tokens.length === 0
-                        ? 'You have no active tokens on this machine yet—create one on the machine page first.'
+                        ? 'No active tokens on this machine yet—click "Create token" above to generate one and fill in the snippets.'
                         : `${tokens.length} active ${tokens.length === 1 ? 'token' : 'tokens'} ready on this machine.`
                 }
             >
                 <div className="flex flex-col gap-5 px-5 pb-5">
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Target agent">
                         {KNOWN_AGENTS.map((item) => (
                             <button
                                 key={item.slug}
                                 type="button"
+                                aria-pressed={agent === item.slug}
                                 onClick={() => setAgent(item.slug)}
-                                className={`cursor-pointer rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                                className={`cursor-pointer rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
                                     agent === item.slug
                                         ? 'bg-ink text-white'
-                                        : 'bg-[#f7f7f8] text-zinc-700 hover:bg-zinc-200/70'
+                                        : 'bg-canvas text-zinc-700 hover:bg-zinc-200/70'
                                 }`}
                             >
                                 {item.label}
@@ -67,44 +83,24 @@ export default function MachinesConnect({ machine, tokens, projects, initial_pro
                         ))}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        <div>
-                            <label
-                                htmlFor="project-select"
-                                className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                            >
-                                Existing project (optional)
-                            </label>
-                            <select
-                                id="project-select"
-                                value={projects.some((p) => p.project_key === projectKey) ? projectKey : ''}
-                                onChange={(e) => setProjectKey(e.target.value)}
-                                className="h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] outline-none"
-                            >
-                                <option value="">Machine-wide only (no project key)</option>
-                                {projects.map((p) => (
-                                    <option key={p.id} value={p.project_key}>
-                                        {p.name} ({p.project_key})
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        <div>
-                            <label
-                                htmlFor="custom-project-key"
-                                className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                            >
-                                Or type any project key (auto-discovers on first call)
-                            </label>
-                            <Input
-                                id="custom-project-key"
-                                value={projectKey}
-                                onChange={(e) => setProjectKey(e.target.value)}
-                                placeholder="acme-api"
-                            />
-                        </div>
-                    </div>
+                    <Field
+                        label="Project key (optional)"
+                        hint="Leave blank for machine-wide access only, pick an existing project, or type any new key to auto-discover on first call."
+                    >
+                        <Input
+                            list="known-project-keys"
+                            value={projectKey}
+                            onChange={(e) => setProjectKey(e.target.value)}
+                            placeholder="acme-api"
+                        />
+                        <datalist id="known-project-keys">
+                            {projects.map((p) => (
+                                <option key={p.id} value={p.project_key}>
+                                    {p.name}
+                                </option>
+                            ))}
+                        </datalist>
+                    </Field>
 
                     <ConnectSnippets mcpUrl={mcp_url} agent={agent} projectKey={projectKey} />
                 </div>

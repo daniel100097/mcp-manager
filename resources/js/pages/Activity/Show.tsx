@@ -69,7 +69,7 @@ export default function ActivityShow({ log }: Props) {
             <Card title="Redacted Request Summary">
                 <div className="px-5 pb-5">
                     {log.request_summary ? (
-                        <pre className="max-h-96 overflow-auto rounded-xl bg-[#f7f7f8] p-4 font-mono text-xs text-zinc-800">
+                        <pre className="max-h-96 overflow-auto rounded-xl bg-canvas p-4 font-mono text-xs text-zinc-800">
                             {JSON.stringify(log.request_summary, null, 2)}
                         </pre>
                     ) : (
@@ -81,7 +81,7 @@ export default function ActivityShow({ log }: Props) {
             <Card title="Response Summary">
                 <div className="px-5 pb-5">
                     {log.response_summary ? (
-                        <pre className="max-h-96 overflow-auto rounded-xl bg-[#f7f7f8] p-4 font-mono text-xs text-zinc-800">
+                        <pre className="max-h-96 overflow-auto rounded-xl bg-canvas p-4 font-mono text-xs text-zinc-800">
                             {JSON.stringify(log.response_summary, null, 2)}
                         </pre>
                     ) : (

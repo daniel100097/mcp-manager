@@ -1,7 +1,7 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import { KeyRound, Plus, Shield, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Badge, Button, Card, FieldError, Input, formatRelativeTime } from '../../components/ui';
+import { Badge, Button, Card, ConfirmDialog, Field, Input, PageHeader, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Credential } from '../../types';
 
@@ -12,15 +12,18 @@ interface Props {
 export default function CredentialsIndex({ credentials }: Props) {
     const [showForm, setShowForm] = useState(credentials.length === 0);
     const [editingId, setEditingId] = useState<number | null>(null);
+    const [deletingCred, setDeletingCred] = useState<Credential | null>(null);
     const [deleteError, setDeleteError] = useState<string | null>(null);
 
-    const deleteCredential = (cred: Credential) => {
+    const confirmDeleteCredential = () => {
+        if (!deletingCred) return;
         setDeleteError(null);
-        router.delete(`/credentials/${cred.id}`, {
+        router.delete(`/credentials/${deletingCred.id}`, {
             preserveScroll: true,
             onError: (errors) => {
                 setDeleteError(errors.credential ?? Object.values(errors)[0] ?? 'Could not delete credential.');
             },
+            onFinish: () => setDeletingCred(null),
         });
     };
 
@@ -28,22 +31,22 @@ export default function CredentialsIndex({ credentials }: Props) {
         <AppLayout>
             <Head title="Credentials" />
 
-            <header className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Credentials</h1>
-                    <p className="mt-0.5 text-[13px] text-zinc-500">
-                        Encrypted API keys and OAuth tokens injected server-side — never exposed to agents.
-                    </p>
-                </div>
-
-                <Button variant="primary" onClick={() => setShowForm((v) => !v)}>
-                    <Plus className="size-3.5" />
-                    {showForm ? 'Close form' : 'Add secret'}
-                </Button>
-            </header>
+            <PageHeader
+                title="Credentials"
+                subtitle="Encrypted API keys and OAuth tokens injected server-side—never exposed to agents."
+                actions={
+                    <Button variant="primary" onClick={() => setShowForm((v) => !v)}>
+                        <Plus className="size-3.5" />
+                        {showForm ? 'Close form' : 'Add secret'}
+                    </Button>
+                }
+            />
 
             {deleteError && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+                <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-danger"
+                >
                     {deleteError}
                 </div>
             )}
@@ -62,51 +65,25 @@ export default function CredentialsIndex({ credentials }: Props) {
                     >
                         {({ errors, processing }) => (
                             <>
-                                <div>
-                                    <label
-                                        htmlFor="cred-name"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Name
-                                    </label>
-                                    <Input id="cred-name" name="name" placeholder="YouTrack Permanent Token" required />
-                                    <FieldError message={errors.name} />
-                                </div>
+                                <Field label="Name" error={errors.name} required>
+                                    <Input name="name" placeholder="YouTrack Permanent Token" required />
+                                </Field>
 
-                                <div>
-                                    <label
-                                        htmlFor="cred-secret"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Secret value
-                                    </label>
-                                    <Input
-                                        id="cred-secret"
-                                        name="secret_value"
-                                        type="password"
-                                        placeholder="perm:..."
-                                        required
-                                    />
-                                    <FieldError message={errors.secret_value} />
-                                </div>
+                                <Field label="Secret value" error={errors.secret_value} required>
+                                    <Input name="secret_value" type="password" placeholder="perm:..." required />
+                                </Field>
 
-                                <div className="sm:col-span-2">
-                                    <label
-                                        htmlFor="cred-hosts"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Allowed hosts (comma-separated, required for Custom JS Tools)
-                                    </label>
+                                <Field
+                                    label="Allowed hosts (comma-separated, required for Custom JS Tools)"
+                                    hint="Exact lowercase hostnames with optional port. No wildcards or schemes."
+                                    error={errors.allowed_hosts}
+                                    className="sm:col-span-2"
+                                >
                                     <Input
-                                        id="cred-hosts"
                                         name="allowed_hosts"
                                         placeholder="tickets.example.com, api.example.com:8443"
                                     />
-                                    <p className="mt-1 text-xs text-zinc-400">
-                                        Exact lowercase hostnames with optional port. No wildcards or schemes.
-                                    </p>
-                                    <FieldError message={errors.allowed_hosts} />
-                                </div>
+                                </Field>
 
                                 <div className="flex items-center gap-2 sm:col-span-2">
                                     <Button type="submit" variant="primary" disabled={processing}>
@@ -125,7 +102,7 @@ export default function CredentialsIndex({ credentials }: Props) {
             <Card title={`Vault (${credentials.length})`}>
                 {credentials.length === 0 ? (
                     <div className="px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">No credentials yet</p>
+                        <p className="text-[13px] font-medium text-zinc-900">No credentials yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
                             Store API tokens here to attach them to upstream MCP servers or Custom JS Tools.
                         </p>
@@ -140,7 +117,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                     <div className="flex flex-wrap items-start justify-between gap-4">
                                         <div className="min-w-0 flex-1">
                                             <div className="flex flex-wrap items-center gap-2">
-                                                <span className="flex size-7 items-center justify-center rounded-lg bg-[#f7f7f8] text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                                <span className="flex size-7 items-center justify-center rounded-lg bg-canvas text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
                                                     {cred.kind === 'oauth2' ? (
                                                         <Shield className="size-3.5" />
                                                     ) : (
@@ -148,7 +125,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                     )}
                                                 </span>
                                                 <span className="font-medium text-zinc-950">{cred.name}</span>
-                                                <Badge tone={cred.kind === 'oauth2' ? 'blue' : 'neutral'}>
+                                                <Badge tone="neutral">
                                                     {cred.kind === 'oauth2' ? 'OAuth 2.1' : 'Static secret'}
                                                 </Badge>
                                                 {cred.oauth_status && (
@@ -178,10 +155,14 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                     <span>
                                                         Used by:{' '}
                                                         {refs.map((srv, idx) => (
-                                                            <span key={srv.id}>
+                                                            <span key={`${srv.slug}-${srv.id}`}>
                                                                 {idx > 0 && ', '}
                                                                 <Link
-                                                                    href={`/mcp-servers/${srv.id}`}
+                                                                    href={
+                                                                        srv.name.endsWith('(custom)')
+                                                                            ? `/custom-tools/${srv.id}`
+                                                                            : `/mcp-servers/${srv.id}`
+                                                                    }
                                                                     className="font-medium text-zinc-800 hover:underline"
                                                                 >
                                                                     {srv.name}
@@ -200,7 +181,11 @@ export default function CredentialsIndex({ credentials }: Props) {
                                             <Button size="sm" onClick={() => setEditingId(isEditing ? null : cred.id)}>
                                                 {isEditing ? 'Cancel' : 'Edit'}
                                             </Button>
-                                            <Button size="sm" variant="danger" onClick={() => deleteCredential(cred)}>
+                                            <Button
+                                                size="sm"
+                                                variant="ghost-danger"
+                                                onClick={() => setDeletingCred(cred)}
+                                            >
                                                 <Trash2 className="size-3.5" />
                                                 Delete
                                             </Button>
@@ -212,43 +197,38 @@ export default function CredentialsIndex({ credentials }: Props) {
                                             action={`/credentials/${cred.id}`}
                                             method="patch"
                                             onSuccess={() => setEditingId(null)}
-                                            className="mt-4 grid gap-3 rounded-xl bg-[#f7f7f8] p-4 sm:grid-cols-2"
+                                            className="mt-4 grid gap-3 rounded-xl bg-canvas p-4 sm:grid-cols-2"
                                         >
                                             {({ errors, processing }) => (
                                                 <>
-                                                    <div>
-                                                        <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                            Name
-                                                        </label>
+                                                    <Field label="Name" error={errors.name} required>
                                                         <Input name="name" defaultValue={cred.name} required />
-                                                        <FieldError message={errors.name} />
-                                                    </div>
+                                                    </Field>
 
                                                     {cred.kind === 'static_secret' && (
-                                                        <div>
-                                                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                                Rotate secret (leave blank to keep current)
-                                                            </label>
+                                                        <Field
+                                                            label="Rotate secret (leave blank to keep current)"
+                                                            error={errors.secret_value}
+                                                        >
                                                             <Input
                                                                 name="secret_value"
                                                                 type="password"
                                                                 placeholder="••••••••••••"
                                                             />
-                                                            <FieldError message={errors.secret_value} />
-                                                        </div>
+                                                        </Field>
                                                     )}
 
-                                                    <div className="sm:col-span-2">
-                                                        <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                            Allowed hosts
-                                                        </label>
+                                                    <Field
+                                                        label="Allowed hosts"
+                                                        error={errors.allowed_hosts}
+                                                        className="sm:col-span-2"
+                                                    >
                                                         <Input
                                                             name="allowed_hosts"
                                                             defaultValue={cred.allowed_hosts.join(', ')}
                                                             placeholder="tickets.example.com"
                                                         />
-                                                        <FieldError message={errors.allowed_hosts} />
-                                                    </div>
+                                                    </Field>
 
                                                     <div className="flex items-center gap-2 sm:col-span-2">
                                                         <Button
@@ -257,7 +237,7 @@ export default function CredentialsIndex({ credentials }: Props) {
                                                             variant="primary"
                                                             disabled={processing}
                                                         >
-                                                            Save changes
+                                                            {processing ? 'Saving…' : 'Save changes'}
                                                         </Button>
                                                     </div>
                                                 </>
@@ -270,6 +250,15 @@ export default function CredentialsIndex({ credentials }: Props) {
                     </div>
                 )}
             </Card>
+
+            <ConfirmDialog
+                open={deletingCred !== null}
+                title={`Delete "${deletingCred?.name ?? 'credential'}"?`}
+                description="This permanently erases the encrypted secret from the vault. Deletion will be refused if any MCP server or custom tool still references it."
+                confirmLabel="Delete credential"
+                onConfirm={confirmDeleteCredential}
+                onCancel={() => setDeletingCred(null)}
+            />
         </AppLayout>
     );
 }

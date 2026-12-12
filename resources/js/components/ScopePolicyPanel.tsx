@@ -2,9 +2,9 @@ import { router, useForm } from '@inertiajs/react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { CustomToolSummary, EffectiveTool, McpAssignment, McpServer, McpTool, ToolOverride } from '../types';
-import { KNOWN_AGENTS } from './ConnectSnippets';
+import { formatAgent, KNOWN_AGENTS } from './ConnectSnippets';
 import ToolTesterDrawer, { type TestableTool } from './ToolTesterDrawer';
-import { Badge, Button, Card, FieldError, Input, Select, ToggleSwitch } from './ui';
+import { Badge, Button, Card, ConfirmDialog, Field, Input, Select, ToggleSwitch } from './ui';
 
 export default function ScopePolicyPanel({
     scopeKind,
@@ -30,6 +30,7 @@ export default function ScopePolicyPanel({
     onPreviewAgentChange: (agent: string) => void;
 }) {
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
+    const [removingAssignment, setRemovingAssignment] = useState<{ id: number; label: string } | null>(null);
     const [selectedTarget, setSelectedTarget] = useState('');
     const [ruleEnabled, setRuleEnabled] = useState('1');
     const [filterMode, setFilterMode] = useState('all');
@@ -93,6 +94,14 @@ export default function ScopePolicyPanel({
         });
     };
 
+    const confirmRemoveAssignment = () => {
+        if (!removingAssignment) return;
+        router.delete(`/assignments/${removingAssignment.id}`, {
+            preserveScroll: true,
+            onFinish: () => setRemovingAssignment(null),
+        });
+    };
+
     const setToolOverride = (tool: McpTool, next: boolean) => {
         router.put(
             '/tool-overrides',
@@ -150,6 +159,9 @@ export default function ScopePolicyPanel({
                                       : assignment.custom_tool_id
                                         ? `Custom tool #${assignment.custom_tool_id}`
                                         : `Server #${assignment.mcp_server_id}`;
+
+                                const formattedAgents = assignment.agent_filter_list.map(formatAgent).join(', ');
+
                                 return (
                                     <div
                                         key={assignment.id}
@@ -158,14 +170,12 @@ export default function ScopePolicyPanel({
                                         <div className="min-w-0">
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className="font-medium text-zinc-950">{label}</span>
-                                                {assignment.custom_tool_id && <Badge tone="blue">Custom tool</Badge>}
-                                                <Badge tone={assignment.is_enabled ? 'green' : 'red'}>
-                                                    {assignment.is_enabled ? 'Enabled' : 'Suppressed'}
-                                                </Badge>
+                                                {assignment.custom_tool_id && <Badge tone="neutral">Custom tool</Badge>}
+                                                {!assignment.is_enabled && <Badge tone="red">Suppressed</Badge>}
                                                 <Badge tone="neutral">
                                                     {assignment.agent_filter_mode === 'all'
                                                         ? 'All agents'
-                                                        : `${assignment.agent_filter_mode.replace('_', ' ')}: ${assignment.agent_filter_list.join(', ') || 'none'}`}
+                                                        : `${assignment.agent_filter_mode.replace('_', ' ')}: ${formattedAgents || 'none'}`}
                                                 </Badge>
                                             </div>
                                         </div>
@@ -186,12 +196,8 @@ export default function ScopePolicyPanel({
                                             )}
                                             <Button
                                                 size="sm"
-                                                variant="danger"
-                                                onClick={() =>
-                                                    router.delete(`/assignments/${assignment.id}`, {
-                                                        preserveScroll: true,
-                                                    })
-                                                }
+                                                variant="ghost-danger"
+                                                onClick={() => setRemovingAssignment({ id: assignment.id, label })}
                                             >
                                                 <Trash2 className="size-3.5" />
                                                 Remove
@@ -206,12 +212,12 @@ export default function ScopePolicyPanel({
                     {(unassignedServers.length > 0 || unassignedCustomTools.length > 0) && (
                         <form
                             onSubmit={submitAssignment}
-                            className="grid gap-3 rounded-xl bg-[#f7f7f8] p-4 sm:grid-cols-3"
+                            className="grid gap-3 rounded-xl bg-canvas p-4 sm:grid-cols-3"
                         >
-                            <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                    MCP Server or Custom Tool
-                                </label>
+                            <Field
+                                label="MCP server or custom tool"
+                                error={assignForm.errors.mcp_server_id || assignForm.errors.custom_tool_id}
+                            >
                                 <Select
                                     value={selectedTarget}
                                     onChange={(e) => setSelectedTarget(e.target.value)}
@@ -237,42 +243,33 @@ export default function ScopePolicyPanel({
                                         </optgroup>
                                     )}
                                 </Select>
-                                <FieldError
-                                    message={assignForm.errors.mcp_server_id || assignForm.errors.custom_tool_id}
-                                />
-                            </div>
+                            </Field>
 
                             {scopeKind === 'project' && (
-                                <div>
-                                    <label className="mb-1 block text-xs font-medium text-zinc-700">Rule</label>
+                                <Field label="Rule">
                                     <Select value={ruleEnabled} onChange={(e) => setRuleEnabled(e.target.value)}>
                                         <option value="1">Enable for this project</option>
                                         <option value="0">Suppress (disable for this project)</option>
                                     </Select>
-                                </div>
+                                </Field>
                             )}
 
-                            <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-700">Agent filter</label>
+                            <Field label="Agent filter">
                                 <Select value={filterMode} onChange={(e) => setFilterMode(e.target.value)}>
                                     <option value="all">All agents</option>
                                     <option value="allow_only">Allow only…</option>
                                     <option value="deny_only">Deny only…</option>
                                 </Select>
-                            </div>
+                            </Field>
 
-                            <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                    Agent slugs (comma-separated)
-                                </label>
+                            <Field label="Agent slugs (comma-separated)" error={assignForm.errors.agent_filter_list}>
                                 <Input
                                     value={filterList}
                                     onChange={(e) => setFilterList(e.target.value)}
                                     placeholder="claude-code, cursor"
                                     disabled={filterMode === 'all'}
                                 />
-                                <FieldError message={assignForm.errors.agent_filter_list} />
-                            </div>
+                            </Field>
 
                             <div className="sm:col-span-3">
                                 <Button
@@ -310,16 +307,16 @@ export default function ScopePolicyPanel({
                                                 {tool.exposed_name}
                                             </span>
                                             {ov ? (
-                                                <Badge tone="blue">Overridden</Badge>
+                                                <Badge tone="neutral">Overridden</Badge>
                                             ) : (
-                                                <Badge tone="neutral">Inherited</Badge>
+                                                <span className="text-xs text-zinc-500">Inherited</span>
                                             )}
                                         </div>
                                     </div>
 
                                     <div className="flex items-center gap-2.5">
                                         {ov && (
-                                            <Button size="sm" onClick={() => resetToolOverride(tool)}>
+                                            <Button size="sm" variant="ghost" onClick={() => resetToolOverride(tool)}>
                                                 Reset
                                             </Button>
                                         )}
@@ -341,6 +338,7 @@ export default function ScopePolicyPanel({
                 description="Exact tools exposed by POST /mcp for the selected agent."
                 action={
                     <Select
+                        aria-label="Preview agent"
                         value={previewAgent}
                         onChange={(e) => onPreviewAgentChange(e.target.value)}
                         className="w-40"
@@ -356,8 +354,8 @@ export default function ScopePolicyPanel({
             >
                 {effectiveTools.length === 0 ? (
                     <div className="px-6 py-8 text-center text-[13px] text-zinc-500">
-                        No tools are currently exposed for <span className="font-mono">{previewAgent}</span> in this
-                        scope.
+                        No tools are currently exposed for{' '}
+                        <span className="font-medium">{formatAgent(previewAgent)}</span> in this scope.
                     </div>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
@@ -375,8 +373,8 @@ export default function ScopePolicyPanel({
                                                 {tool.exposed_name}
                                             </span>
                                             <Badge tone="neutral">{tool.server_name}</Badge>
-                                            <Badge tone="blue">{tool.source_scope}</Badge>
-                                            {tool.upload_fields.length > 0 && <Badge tone="amber">Staged upload</Badge>}
+                                            <Badge tone="neutral">{tool.source_scope}</Badge>
+                                            {tool.upload_fields.length > 0 && <Badge tone="neutral">File upload</Badge>}
                                         </div>
                                         {tool.description && (
                                             <p className="mt-0.5 line-clamp-1 text-xs text-zinc-500">
@@ -387,6 +385,7 @@ export default function ScopePolicyPanel({
                                     {targetId !== null && (
                                         <Button
                                             size="sm"
+                                            variant="ghost"
                                             onClick={() =>
                                                 setTestingTool({
                                                     targetKind: isCustom ? 'custom_tool' : 'mcp_tool',
@@ -407,6 +406,15 @@ export default function ScopePolicyPanel({
                     </div>
                 )}
             </Card>
+
+            <ConfirmDialog
+                open={removingAssignment !== null}
+                title={`Remove ${removingAssignment?.label ?? 'assignment'}?`}
+                description={`Agents on this ${scopeKind} will immediately lose access to tools granted by this assignment.`}
+                confirmLabel="Remove assignment"
+                onConfirm={confirmRemoveAssignment}
+                onCancel={() => setRemovingAssignment(null)}
+            />
 
             <ToolTesterDrawer tool={testingTool} onClose={() => setTestingTool(null)} />
         </div>

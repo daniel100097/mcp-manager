@@ -1,10 +1,23 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
-import { KeyRound, PlugZap, Trash2 } from 'lucide-react';
-import AppLayout from '../../layouts/AppLayout';
+import { KeyRound, PlugZap, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { formatAgent, KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
-import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
-import { Badge, Button, Card, FieldError, Input, ToggleSwitch, formatRelativeTime } from '../../components/ui';
+import {
+    Badge,
+    Button,
+    Card,
+    ConfirmDialog,
+    DangerZone,
+    Field,
+    Input,
+    PageHeader,
+    Select,
+    ToggleSwitch,
+    formatRelativeTime,
+} from '../../components/ui';
+import AppLayout from '../../layouts/AppLayout';
 import type {
     CustomToolSummary,
     EffectiveTool,
@@ -42,264 +55,149 @@ export default function MachinesShow({
     effective_tools,
     preview_agent,
 }: Props) {
+    const [showNewToken, setShowNewToken] = useState(tokens.length === 0);
+    const [revokingToken, setRevokingToken] = useState<MachineToken | null>(null);
+    const [confirmDeleteMachine, setConfirmDeleteMachine] = useState(false);
+
     const mcpUrl = typeof window !== 'undefined' ? `${window.location.origin}/mcp` : 'http://localhost:8000/mcp';
 
     return (
         <AppLayout>
             <Head title={machine.name} />
 
-            <header className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <p className="text-[13px] text-zinc-500">
-                        <Link href="/machines" className="hover:text-zinc-950">
-                            Machines
-                        </Link>{' '}
-                        / {machine.name}
-                    </p>
-                    <div className="mt-0.5 flex items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{machine.name}</h1>
-                        {machine.is_enabled ? <Badge tone="green">Active</Badge> : <Badge tone="red">Disabled</Badge>}
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-2">
+            <PageHeader
+                backHref="/machines"
+                backLabel="Machines"
+                title={machine.name}
+                badges={!machine.is_enabled ? <Badge tone="red">Disabled</Badge> : undefined}
+                actions={
                     <Link
                         href={`/machines/${machine.id}/connect`}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-ink px-3.5 text-sm font-medium text-white hover:bg-ink-2"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-ink px-3.5 text-sm font-medium text-white transition-colors hover:bg-ink-2"
                     >
                         <PlugZap className="size-4" />
                         Connect agent
                     </Link>
-                    <Button
-                        variant="danger"
-                        onClick={() => {
-                            if (window.confirm(`Delete machine "${machine.name}" and its tokens?`)) {
-                                router.delete(`/machines/${machine.id}`);
-                            }
-                        }}
-                    >
-                        <Trash2 className="size-4" />
-                        Delete
-                    </Button>
-                </div>
-            </header>
+                }
+            />
 
             <CreatedTokenBanner mcpUrl={mcpUrl} />
 
+            {/* 1. Tokens */}
             <Card
-                title="Machine settings"
-                description="Control whether this machine can execute MCP tools and auto-discover new project keys."
-            >
-                <div className="flex flex-col gap-5 px-5 pb-5">
-                    <div className="flex items-center justify-between gap-4 rounded-xl bg-[#f7f7f8] px-4 py-3">
-                        <div>
-                            <div className="text-[13.5px] font-medium text-zinc-950">Machine enabled</div>
-                            <div className="text-xs text-zinc-500">
-                                Turning this off immediately blocks all MCP tool calls from this machine.
-                            </div>
-                        </div>
-                        <ToggleSwitch
-                            checked={machine.is_enabled}
-                            onChange={(next) =>
-                                router.patch(`/machines/${machine.id}`, { is_enabled: next }, { preserveScroll: true })
-                            }
-                            label="Toggle machine enabled"
-                        />
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 rounded-xl bg-[#f7f7f8] px-4 py-3">
-                        <div>
-                            <div className="text-[13.5px] font-medium text-zinc-950">Auto-discover project keys</div>
-                            <div className="text-xs text-zinc-500">
-                                Automatically register new project keys the first time an agent on this machine sends
-                                them.
-                            </div>
-                        </div>
-                        <ToggleSwitch
-                            checked={machine.allow_project_auto_discovery}
-                            onChange={(next) =>
-                                router.patch(
-                                    `/machines/${machine.id}`,
-                                    { allow_project_auto_discovery: next },
-                                    { preserveScroll: true },
-                                )
-                            }
-                            label="Toggle project auto-discovery"
-                        />
-                    </div>
-
-                    <Form
-                        action={`/machines/${machine.id}`}
-                        method="patch"
-                        className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+                title={`Tokens (${tokens.length})`}
+                description="Create device bearer tokens, optionally locked to a specific agent or project."
+                action={
+                    <Button
+                        size="sm"
+                        variant={showNewToken ? 'ghost' : 'default'}
+                        onClick={() => setShowNewToken((v) => !v)}
                     >
-                        {({ errors, processing }) => (
-                            <>
-                                <div>
-                                    <label
-                                        htmlFor="edit-name"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Name
-                                    </label>
-                                    <Input id="edit-name" name="name" defaultValue={machine.name} required />
-                                    <FieldError message={errors.name} />
-                                </div>
-                                <div>
-                                    <label
-                                        htmlFor="edit-description"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Notes
-                                    </label>
-                                    <Input
-                                        id="edit-description"
-                                        name="description"
-                                        defaultValue={machine.description ?? ''}
-                                    />
-                                    <FieldError message={errors.description} />
-                                </div>
-                                <Button type="submit" variant="default" disabled={processing}>
-                                    Save
-                                </Button>
-                            </>
-                        )}
-                    </Form>
-                </div>
-            </Card>
-
-            <Card
-                title="Issue machine token"
-                description="Create multiple tokens per machine, optionally locked to a specific agent or project."
+                        <Plus className="size-3.5" />
+                        {showNewToken ? 'Close' : 'New token'}
+                    </Button>
+                }
             >
-                <Form
-                    action={`/machines/${machine.id}/tokens`}
-                    method="post"
-                    resetOnSuccess
-                    className="grid grid-cols-1 gap-4 px-5 pb-5 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_auto] lg:items-end"
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <div>
-                                <label
-                                    htmlFor="token-name"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Token label
-                                </label>
-                                <Input id="token-name" name="name" placeholder="Claude Code" required />
-                                <FieldError message={errors.name} />
-                            </div>
+                {showNewToken && (
+                    <div className="border-b border-black/[0.06] bg-canvas/70 px-5 py-4">
+                        <Form
+                            action={`/machines/${machine.id}/tokens`}
+                            method="post"
+                            resetOnSuccess
+                            onSuccess={() => setShowNewToken(false)}
+                            className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_auto] lg:items-end"
+                        >
+                            {({ errors, processing }) => (
+                                <>
+                                    <Field label="Token label" error={errors.name} required>
+                                        <Input name="name" placeholder="Claude Code" required />
+                                    </Field>
 
-                            <div>
-                                <label
-                                    htmlFor="bound-agent"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Lock to agent (optional)
-                                </label>
-                                <select
-                                    id="bound-agent"
-                                    name="bound_agent_slug"
-                                    defaultValue=""
-                                    className="h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] outline-none"
-                                >
-                                    <option value="">Any agent</option>
-                                    {KNOWN_AGENTS.filter((a) => a.slug !== 'generic').map((a) => (
-                                        <option key={a.slug} value={a.slug}>
-                                            {a.label}
-                                        </option>
-                                    ))}
-                                </select>
-                                <FieldError message={errors.bound_agent_slug} />
-                            </div>
+                                    <Field label="Lock to agent (optional)" error={errors.bound_agent_slug}>
+                                        <Select name="bound_agent_slug" defaultValue="">
+                                            <option value="">Any agent</option>
+                                            {KNOWN_AGENTS.filter((a) => a.slug !== 'generic').map((a) => (
+                                                <option key={a.slug} value={a.slug}>
+                                                    {a.label}
+                                                </option>
+                                            ))}
+                                        </Select>
+                                    </Field>
 
-                            <div>
-                                <label
-                                    htmlFor="bound-project"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Lock to project (optional)
-                                </label>
-                                <select
-                                    id="bound-project"
-                                    name="bound_project_id"
-                                    defaultValue=""
-                                    className="h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] outline-none"
-                                >
-                                    <option value="">Any project</option>
-                                    {projects.map((p) => (
-                                        <option key={p.id} value={p.id}>
-                                            {p.name} ({p.project_key})
-                                        </option>
-                                    ))}
-                                </select>
-                                <FieldError message={errors.bound_project_id} />
-                            </div>
+                                    <Field label="Lock to project (optional)" error={errors.bound_project_id}>
+                                        <Select name="bound_project_id" defaultValue="">
+                                            <option value="">Any project</option>
+                                            {projects.map((p) => (
+                                                <option key={p.id} value={p.id}>
+                                                    {p.name} ({p.project_key})
+                                                </option>
+                                            ))}
+                                        </Select>
+                                    </Field>
 
-                            <Button type="submit" variant="primary" disabled={processing}>
-                                <KeyRound className="size-4" />
-                                {processing ? 'Creating…' : 'Create token'}
-                            </Button>
-                        </>
-                    )}
-                </Form>
-            </Card>
+                                    <Button type="submit" variant="primary" disabled={processing}>
+                                        <KeyRound className="size-4" />
+                                        {processing ? 'Creating…' : 'Create token'}
+                                    </Button>
+                                </>
+                            )}
+                        </Form>
+                    </div>
+                )}
 
-            <Card title={`Tokens (${tokens.length})`}>
                 {tokens.length === 0 ? (
-                    <p className="px-5 pb-5 text-[13px] text-zinc-500">No tokens created for this machine yet.</p>
+                    <p className="px-5 py-6 text-[13px] text-zinc-500">No tokens created for this machine yet.</p>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
-                        {tokens.map((token) => (
-                            <div
-                                key={token.id}
-                                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
-                            >
-                                <div className="min-w-0">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-semibold text-zinc-950">{token.name}</span>
-                                        <code className="rounded bg-[#f7f7f8] px-1.5 py-0.5 font-mono text-xs text-zinc-600">
-                                            {token.token_prefix}…
-                                        </code>
-                                        {token.revoked_at ? (
-                                            <Badge tone="red">Revoked</Badge>
-                                        ) : token.expires_at && new Date(token.expires_at).getTime() <= Date.now() ? (
-                                            <Badge tone="amber">Expired</Badge>
-                                        ) : (
-                                            <Badge tone="green">Active</Badge>
-                                        )}
-                                        {token.bound_agent_slug && (
-                                            <Badge tone="blue">Agent: {token.bound_agent_slug}</Badge>
-                                        )}
-                                        {token.bound_project && (
-                                            <Badge tone="amber">Project: {token.bound_project.project_key}</Badge>
-                                        )}
+                        {tokens.map((token) => {
+                            const isExpired =
+                                !token.revoked_at &&
+                                token.expires_at !== null &&
+                                new Date(token.expires_at).getTime() <= Date.now();
+                            return (
+                                <div
+                                    key={token.id}
+                                    className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                                >
+                                    <div className="min-w-0">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-medium text-zinc-950">{token.name}</span>
+                                            <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-xs text-zinc-600">
+                                                {token.token_prefix}…
+                                            </code>
+                                            {token.revoked_at && <Badge tone="red">Revoked</Badge>}
+                                            {isExpired && <Badge tone="amber">Expired</Badge>}
+                                            {token.bound_agent_slug && (
+                                                <Badge tone="neutral">
+                                                    Agent: {formatAgent(token.bound_agent_slug)}
+                                                </Badge>
+                                            )}
+                                            {token.bound_project && (
+                                                <Badge tone="neutral">Project: {token.bound_project.project_key}</Badge>
+                                            )}
+                                        </div>
+                                        <div className="mt-0.5 text-xs text-zinc-500">
+                                            Last used {formatRelativeTime(token.last_used_at)}
+                                        </div>
                                     </div>
-                                    <div className="mt-0.5 text-xs text-zinc-500">
-                                        Last used {formatRelativeTime(token.last_used_at)}
-                                    </div>
-                                </div>
 
-                                {!token.revoked_at && (
-                                    <Button
-                                        size="sm"
-                                        variant="danger"
-                                        onClick={() =>
-                                            router.delete(`/machine-tokens/${token.id}`, {
-                                                preserveScroll: true,
-                                            })
-                                        }
-                                    >
-                                        Revoke
-                                    </Button>
-                                )}
-                            </div>
-                        ))}
+                                    {!token.revoked_at && (
+                                        <Button
+                                            size="sm"
+                                            variant="ghost-danger"
+                                            onClick={() => setRevokingToken(token)}
+                                        >
+                                            Revoke
+                                        </Button>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
             </Card>
 
+            {/* 2. Access Policy */}
             <ScopePolicyPanel
                 scopeKind="machine"
                 scopeId={machine.id}
@@ -317,6 +215,106 @@ export default function MachinesShow({
                         { preserveScroll: true, preserveState: true, replace: true },
                     )
                 }
+            />
+
+            {/* 3. Settings (auto-saving toggles separated from Name/Notes form) */}
+            <Card title="Machine behavior" description="Changes to these switches take effect immediately.">
+                <div className="flex flex-col gap-3 px-5 pb-5">
+                    <div className="flex items-center justify-between gap-4 rounded-xl bg-canvas px-4 py-3">
+                        <div>
+                            <div className="text-[13px] font-medium text-zinc-950">Machine enabled</div>
+                            <div className="text-xs text-zinc-500">
+                                Turning this off immediately blocks all MCP tool calls and staged uploads from this
+                                machine.
+                            </div>
+                        </div>
+                        <ToggleSwitch
+                            checked={machine.is_enabled}
+                            onChange={(next) =>
+                                router.patch(`/machines/${machine.id}`, { is_enabled: next }, { preserveScroll: true })
+                            }
+                            label="Toggle machine enabled"
+                        />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 rounded-xl bg-canvas px-4 py-3">
+                        <div>
+                            <div className="text-[13px] font-medium text-zinc-950">Auto-discover project keys</div>
+                            <div className="text-xs text-zinc-500">
+                                Automatically register new project keys the first time an agent on this machine sends
+                                them.
+                            </div>
+                        </div>
+                        <ToggleSwitch
+                            checked={machine.allow_project_auto_discovery}
+                            onChange={(next) =>
+                                router.patch(
+                                    `/machines/${machine.id}`,
+                                    { allow_project_auto_discovery: next },
+                                    { preserveScroll: true },
+                                )
+                            }
+                            label="Toggle project auto-discovery"
+                        />
+                    </div>
+                </div>
+            </Card>
+
+            <Card title="Details">
+                <Form
+                    action={`/machines/${machine.id}`}
+                    method="patch"
+                    className="grid grid-cols-1 gap-4 px-5 pb-5 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <Field label="Name" error={errors.name} required>
+                                <Input name="name" defaultValue={machine.name} required />
+                            </Field>
+                            <Field label="Notes" error={errors.description}>
+                                <Input name="description" defaultValue={machine.description ?? ''} />
+                            </Field>
+                            <Button type="submit" variant="default" disabled={processing}>
+                                {processing ? 'Saving…' : 'Save'}
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            </Card>
+
+            {/* 4. Danger Zone */}
+            <DangerZone
+                description={`Deleting "${machine.name}" revokes all ${tokens.length} associated tokens and removes all machine-level assignments.`}
+                buttonLabel="Delete machine"
+                onAction={() => setConfirmDeleteMachine(true)}
+            />
+
+            <ConfirmDialog
+                open={revokingToken !== null}
+                title={`Revoke "${revokingToken?.name ?? 'token'}"?`}
+                description="Any agent using this bearer token will immediately receive 401 Unauthorized on its next MCP request."
+                confirmLabel="Revoke token"
+                onConfirm={() => {
+                    if (!revokingToken) return;
+                    router.delete(`/machine-tokens/${revokingToken.id}`, {
+                        preserveScroll: true,
+                        onFinish: () => setRevokingToken(null),
+                    });
+                }}
+                onCancel={() => setRevokingToken(null)}
+            />
+
+            <ConfirmDialog
+                open={confirmDeleteMachine}
+                title={`Delete "${machine.name}"?`}
+                description="This permanently removes the machine, revokes every token issued for it, and deletes its machine-wide assignments."
+                confirmLabel="Delete machine"
+                onConfirm={() => {
+                    router.delete(`/machines/${machine.id}`, {
+                        onFinish: () => setConfirmDeleteMachine(false),
+                    });
+                }}
+                onCancel={() => setConfirmDeleteMachine(false)}
             />
         </AppLayout>
     );

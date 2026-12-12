@@ -103,7 +103,7 @@ export interface Credential {
     id: number;
     name: string;
     slug: string;
-    kind: 'static_secret' | 'oauth2' | string;
+    kind: string;
     allowed_hosts: string[];
     oauth_status: string | null;
     oauth_expires_at: string | null;
@@ -127,12 +127,12 @@ export interface McpServer {
     endpoint_url: string;
     transport_mode?: string;
     detected_protocol_version: string | null;
-    auth_mode: 'none' | 'bearer_token' | 'custom_header' | 'query_param' | 'oauth2' | string;
+    auth_mode: string;
     credential_id?: number | null;
     auth_injection_config?: AuthInjectionConfig;
     is_enabled: boolean;
     default_new_tools_mode?: string;
-    sync_status: 'pending' | 'ok' | 'auth_required' | 'error' | string;
+    sync_status: string;
     last_synced_at: string | null;
     last_sync_error: string | null;
     timeout_ms?: number;
@@ -159,7 +159,7 @@ export interface ToolExecutionResult {
     is_error: boolean;
     duration_ms: number;
     content: unknown;
-    structured_content: unknown | null;
+    structured_content: unknown;
     console_output: string | null;
 }
 
@@ -171,7 +171,7 @@ export interface McpAssignment {
     machine_id: number | null;
     project_id: number | null;
     is_enabled: boolean;
-    agent_filter_mode: 'all' | 'allow_only' | 'deny_only' | string;
+    agent_filter_mode: string;
     agent_filter_list: string[];
 }
 
@@ -210,7 +210,7 @@ export interface CustomTool extends CustomToolSummary {
 }
 
 export interface EffectiveTool {
-    target_kind: 'mcp_server' | 'custom_tool' | string;
+    target_kind: string;
     mcp_tool_id: number | null;
     mcp_server_id: number | null;
     custom_tool_id: number | null;
@@ -221,13 +221,13 @@ export interface EffectiveTool {
     description: string | null;
     input_schema: Record<string, unknown>;
     upload_fields: string[];
-    source_scope: 'machine' | 'project' | string;
+    source_scope: string;
 }
 
 export interface ActivityLog {
     id: number;
     user_id: number;
-    source: 'mcp_gateway' | 'web_playground' | 'staged_upload' | string;
+    source: string;
     machine_id: number | null;
     machine_name: string | null;
     machine_token_id: number | null;
@@ -241,7 +241,7 @@ export interface ActivityLog {
     server_slug: string | null;
     custom_tool_id: number | null;
     tool_name: string | null;
-    status: 'ok' | 'denied' | 'error' | 'timeout' | 'auth_error' | string;
+    status: string;
     request_summary: Record<string, unknown> | null;
     response_summary: Record<string, unknown> | null;
     console_output: string | null;
@@ -267,6 +267,6 @@ export interface ActivityFlowBranch {
 
 export interface ActivityFlowData {
     total_actions: number;
-    pivot: 'agent' | 'machine' | 'project' | string;
+    pivot: string;
     branches: ActivityFlowBranch[];
 }

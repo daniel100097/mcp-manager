@@ -1,10 +1,9 @@
-import { Form, Head, Link, router } from '@inertiajs/react';
-import { Trash2 } from 'lucide-react';
+import { Form, Head, router } from '@inertiajs/react';
 import { useState } from 'react';
-import AppLayout from '../../layouts/AppLayout';
 import { ConnectSnippets, KNOWN_AGENTS } from '../../components/ConnectSnippets';
 import ScopePolicyPanel from '../../components/ScopePolicyPanel';
-import { Badge, Button, Card, FieldError, Input, Select } from '../../components/ui';
+import { Badge, Button, Card, ConfirmDialog, DangerZone, Field, Input, PageHeader, Select } from '../../components/ui';
+import AppLayout from '../../layouts/AppLayout';
 import type {
     CustomToolSummary,
     EffectiveTool,
@@ -44,42 +43,25 @@ export default function ProjectsShow({
     mcp_url,
 }: Props) {
     const [agent, setAgent] = useState<string>('claude-code');
+    const [confirmDelete, setConfirmDelete] = useState(false);
 
     return (
         <AppLayout>
             <Head title={project.name} />
 
-            <header className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <p className="text-[13px] text-zinc-500">
-                        <Link href="/projects" className="hover:text-zinc-950">
-                            Projects
-                        </Link>{' '}
-                        / {project.name}
-                    </p>
-                    <div className="mt-0.5 flex items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{project.name}</h1>
+            <PageHeader
+                backHref="/projects"
+                backLabel="Projects"
+                title={project.name}
+                badges={
+                    <>
                         <code className="rounded-lg bg-white px-2 py-0.5 font-mono text-xs text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.08)]">
                             {project.project_key}
                         </code>
-                        <Badge tone={project.auto_discovered ? 'blue' : 'neutral'}>
-                            {project.auto_discovered ? 'Auto-discovered' : 'Manual'}
-                        </Badge>
-                    </div>
-                </div>
-
-                <Button
-                    variant="danger"
-                    onClick={() => {
-                        if (window.confirm(`Delete project "${project.name}"?`)) {
-                            router.delete(`/projects/${project.id}`);
-                        }
-                    }}
-                >
-                    <Trash2 className="size-4" />
-                    Delete
-                </Button>
-            </header>
+                        <Badge tone="neutral">{project.auto_discovered ? 'Auto-discovered' : 'Manual'}</Badge>
+                    </>
+                }
+            />
 
             <Card title="Project details">
                 <Form
@@ -89,33 +71,18 @@ export default function ProjectsShow({
                 >
                     {({ errors, processing }) => (
                         <>
-                            <div>
-                                <label
-                                    htmlFor="proj-name"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Display name
-                                </label>
-                                <Input id="proj-name" name="name" defaultValue={project.name} required />
-                                <FieldError message={errors.name} />
-                            </div>
-                            <div>
-                                <label
-                                    htmlFor="proj-path"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Path hint (optional)
-                                </label>
+                            <Field label="Display name" error={errors.name} required>
+                                <Input name="name" defaultValue={project.name} required />
+                            </Field>
+                            <Field label="Path hint (optional)" error={errors.path_hint}>
                                 <Input
-                                    id="proj-path"
                                     name="path_hint"
                                     defaultValue={project.path_hint ?? ''}
                                     placeholder="/projects/acme-api"
                                 />
-                                <FieldError message={errors.path_hint} />
-                            </div>
+                            </Field>
                             <Button type="submit" variant="default" disabled={processing}>
-                                Save
+                                {processing ? 'Saving…' : 'Save'}
                             </Button>
                         </>
                     )}
@@ -127,16 +94,17 @@ export default function ProjectsShow({
                 description="Use this config inside the repository—any of your machines can connect with its own MCP_MANAGER_TOKEN."
             >
                 <div className="flex flex-col gap-4 px-5 pb-5">
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Target agent">
                         {KNOWN_AGENTS.map((item) => (
                             <button
                                 key={item.slug}
                                 type="button"
+                                aria-pressed={agent === item.slug}
                                 onClick={() => setAgent(item.slug)}
-                                className={`cursor-pointer rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors ${
+                                className={`cursor-pointer rounded-xl px-3 py-1.5 text-[13px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 ${
                                     agent === item.slug
                                         ? 'bg-ink text-white'
-                                        : 'bg-[#f7f7f8] text-zinc-700 hover:bg-zinc-200/70'
+                                        : 'bg-canvas text-zinc-700 hover:bg-zinc-200/70'
                                 }`}
                             >
                                 {item.label}
@@ -152,6 +120,7 @@ export default function ProjectsShow({
                 <div className="flex items-center justify-end gap-2 text-xs text-zinc-500">
                     <span>Preview machine:</span>
                     <Select
+                        aria-label="Preview machine"
                         value={preview_machine_id ?? ''}
                         onChange={(e) =>
                             router.get(
@@ -191,6 +160,25 @@ export default function ProjectsShow({
                         { preserveScroll: true, preserveState: true, replace: true },
                     )
                 }
+            />
+
+            <DangerZone
+                description={`Deleting "${project.name}" removes its project-level assignments and revokes any machine tokens locked exclusively to this project.`}
+                buttonLabel="Delete project"
+                onAction={() => setConfirmDelete(true)}
+            />
+
+            <ConfirmDialog
+                open={confirmDelete}
+                title={`Delete "${project.name}"?`}
+                description="All project assignments and per-tool overrides will be deleted, and any tokens locked to this project will be revoked immediately."
+                confirmLabel="Delete project"
+                onConfirm={() => {
+                    router.delete(`/projects/${project.id}`, {
+                        onFinish: () => setConfirmDelete(false),
+                    });
+                }}
+                onCancel={() => setConfirmDelete(false)}
             />
         </AppLayout>
     );

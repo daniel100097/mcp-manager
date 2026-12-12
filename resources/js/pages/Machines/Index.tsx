@@ -66,7 +66,7 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
                                 className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
                             >
                                 <div className="flex min-w-0 items-center gap-3">
-                                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#f7f7f8] text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-canvas text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
                                         <Laptop className="size-4" />
                                     </span>
                                     <div className="min-w-0">
@@ -89,7 +89,7 @@ export default function MachinesIndex({ machines }: { machines: Machine[] }) {
                                 <div className="flex items-center gap-3">
                                     <Link
                                         href={`/machines/${machine.id}/connect`}
-                                        className="rounded-lg bg-[#f7f7f8] px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-200/70"
+                                        className="rounded-lg bg-canvas px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-200/70"
                                     >
                                         Connect
                                     </Link>

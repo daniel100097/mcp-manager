@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import type { ActivityFlowBranch, ActivityFlowData } from '../types';
 
 const BRANCH_PALETTE = [
@@ -12,11 +12,23 @@ const BRANCH_PALETTE = [
 ];
 
 const MAX_VISIBLE_TARGETS = 3;
+const MAX_ROOT_STACK_HEIGHT = 44;
 
-function ribbonWidth(count: number, total: number): number {
+function formatTargetLabel(label: string, serverSlug: string | null, serverNames?: Record<string, string>): string {
+    if (serverSlug && serverNames?.[serverSlug]) {
+        return serverNames[serverSlug];
+    }
+    const key = (serverSlug ?? label).toLowerCase();
+    if (key === 'custom') return 'Custom tools';
+    if (key === 'gateway') return 'Gateway';
+    if (key === 'youtrack') return 'YouTrack';
+    if (key === 'github') return 'GitHub';
+    return label.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function linearRibbonWidth(count: number, total: number): number {
     if (total <= 0) return 2;
-    const ratio = count / total;
-    return Math.max(1.8, Math.min(18, 1.8 + ratio * 16.2));
+    return Math.max(2, (count / total) * MAX_ROOT_STACK_HEIGHT);
 }
 
 function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -24,16 +36,32 @@ function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
     return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
 }
 
-export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) {
+function onActivateKey(fn: () => void) {
+    return (e: KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            fn();
+        }
+    };
+}
+
+export default function ActivityFlowChart({
+    flow,
+    serverNames,
+}: {
+    flow: ActivityFlowData;
+    serverNames?: Record<string, string>;
+}) {
     const [hoveredBranch, setHoveredBranch] = useState<string | null>(null);
+    const [hoveredTargetKey, setHoveredTargetKey] = useState<string | null>(null);
     const [expandedBranches, setExpandedBranches] = useState<Record<string, boolean>>({});
 
     if (flow.total_actions === 0 || flow.branches.length === 0) {
         return (
             <div className="flex min-h-[210px] flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-                <div className="rounded-xl bg-[#f7f7f8] px-4 py-3 text-left shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                <div className="rounded-xl bg-canvas px-4 py-3 text-left shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
                     <div className="text-xl font-semibold text-zinc-950">0</div>
-                    <div className="text-xs text-zinc-400">actions</div>
+                    <div className="text-xs text-zinc-500">actions</div>
                 </div>
                 <p className="mt-2 max-w-md text-[13px] text-zinc-500">
                     Connect a machine and call tools through the unified MCP gateway to see live flows here.
@@ -42,10 +70,10 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
         );
     }
 
-    const rowHeight = 32;
-    const branchGap = 18;
-    const topPad = 20;
-    const bottomPad = 20;
+    const rowHeight = 28;
+    const branchGap = 16;
+    const topPad = 18;
+    const bottomPad = 18;
 
     interface PositionedTarget {
         key: string;
@@ -53,67 +81,114 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
         serverSlug: string | null;
         count: number;
         y: number;
+        width: number;
+        branchStartY: number;
         isOverflow?: boolean;
+        isCollapse?: boolean;
     }
 
     interface PositionedBranch {
         branch: ActivityFlowBranch;
         colorIdx: number;
         midY: number;
+        width: number;
+        rootStartY: number;
         targets: PositionedTarget[];
     }
 
     let cursorY = topPad;
     const positioned: PositionedBranch[] = flow.branches.map((branch, idx) => {
         const expanded = Boolean(expandedBranches[branch.key]);
+        const hasOverflow = branch.targets.length > MAX_VISIBLE_TARGETS;
         const visible = expanded ? branch.targets : branch.targets.slice(0, MAX_VISIBLE_TARGETS);
         const hiddenCount = expanded ? 0 : Math.max(0, branch.targets.length - MAX_VISIBLE_TARGETS);
         const hiddenActions = expanded
             ? 0
             : branch.targets.slice(MAX_VISIBLE_TARGETS).reduce((acc, item) => acc + item.count, 0);
 
-        const items: PositionedTarget[] = visible.map((t, tIdx) => ({
+        const rawItems: Array<{
+            key: string;
+            label: string;
+            serverSlug: string | null;
+            count: number;
+            isOverflow?: boolean;
+            isCollapse?: boolean;
+        }> = visible.map((t) => ({
             key: t.key,
-            label: t.label,
+            label: formatTargetLabel(t.label, t.server_slug, serverNames),
             serverSlug: t.server_slug,
             count: t.count,
-            y: cursorY + tIdx * rowHeight + rowHeight / 2,
         }));
 
         if (hiddenCount > 0) {
-            items.push({
+            rawItems.push({
                 key: `${branch.key}__more`,
                 label: `${hiddenCount} more`,
                 serverSlug: null,
                 count: hiddenActions,
-                y: cursorY + visible.length * rowHeight + rowHeight / 2,
                 isOverflow: true,
+            });
+        } else if (expanded && hasOverflow) {
+            rawItems.push({
+                key: `${branch.key}__less`,
+                label: 'Show fewer',
+                serverSlug: null,
+                count: 0,
+                isCollapse: true,
             });
         }
 
-        const blockHeight = Math.max(items.length, 1) * rowHeight;
+        const blockHeight = Math.max(rawItems.length, 1) * rowHeight;
         const midY = cursorY + blockHeight / 2;
+
+        // Compute stacked ribbon offsets leaving the right edge of the branch card.
+        const ribbonItems = rawItems.filter((item) => !item.isCollapse);
+        const targetWidths = ribbonItems.map((item) => linearRibbonWidth(item.count, flow.total_actions));
+        const totalTargetStack = targetWidths.reduce((a, b) => a + b, 0);
+        let targetStackCursor = midY - totalTargetStack / 2;
+        let ribbonIdx = 0;
+
+        const items: PositionedTarget[] = rawItems.map((item, tIdx) => {
+            const y = cursorY + tIdx * rowHeight + rowHeight / 2;
+            if (item.isCollapse) {
+                return { ...item, y, width: 0, branchStartY: midY };
+            }
+            const w = targetWidths[ribbonIdx++];
+            const branchStartY = targetStackCursor + w / 2;
+            targetStackCursor += w;
+            return { ...item, y, width: w, branchStartY };
+        });
+
         cursorY += blockHeight + branchGap;
 
         return {
             branch,
             colorIdx: idx % BRANCH_PALETTE.length,
             midY,
+            width: linearRibbonWidth(branch.count, flow.total_actions),
+            rootStartY: 0,
             targets: items,
         };
     });
 
-    const totalHeight = Math.max(210, cursorY - branchGap + bottomPad);
+    const totalHeight = Math.max(200, cursorY - branchGap + bottomPad);
     const rootY = totalHeight / 2;
 
-    // Coordinates in a responsive 920px viewBox
+    // Stack branch ribbons neatly along the right edge of the root card.
+    const totalRootStack = positioned.reduce((acc, item) => acc + item.width, 0);
+    let rootStackCursor = rootY - totalRootStack / 2;
+    for (const item of positioned) {
+        item.rootStartY = rootStackCursor + item.width / 2;
+        rootStackCursor += item.width;
+    }
+
     const rootX = 24;
     const rootW = 104;
     const rootRightX = rootX + rootW;
     const midX = 250;
-    const midW = 210;
+    const midW = 214;
     const midRightX = midX + midW;
-    const targetX = 620;
+    const targetX = 616;
     const viewW = 920;
 
     const navigateBranch = (branch: ActivityFlowBranch) => {
@@ -141,49 +216,57 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
         router.get('/activity', params);
     };
 
+    const toggleExpand = (branchKey: string) => {
+        setExpandedBranches((prev) => ({
+            ...prev,
+            [branchKey]: !prev[branchKey],
+        }));
+    };
+
     return (
         <div className="w-full overflow-x-auto px-4 pb-5">
             <svg
                 viewBox={`0 0 ${viewW} ${totalHeight}`}
                 className="h-auto w-full min-w-[680px] select-none"
-                role="img"
                 aria-label="Agent and MCP tool activity flow chart"
             >
                 {/* Ribbons: Root -> Middle & Middle -> Right */}
-                {positioned.map(({ branch, colorIdx, midY, targets }) => {
+                {positioned.map(({ branch, colorIdx, midY, width, rootStartY, targets }) => {
                     const palette = BRANCH_PALETTE[colorIdx];
                     const isActive = hoveredBranch === null || hoveredBranch === branch.key;
                     const strokeColor = hoveredBranch === branch.key ? palette.strokeActive : palette.stroke;
-                    const opacity = isActive ? 0.68 : 0.18;
+                    const opacity = isActive ? 0.65 : 0.16;
 
                     return (
                         <g key={`ribbons-${branch.key}`} style={{ transition: 'opacity 150ms' }}>
                             <path
-                                d={bezierPath(rootRightX, rootY, midX, midY)}
+                                d={bezierPath(rootRightX, rootStartY, midX, midY)}
                                 fill="none"
                                 stroke={strokeColor}
-                                strokeWidth={ribbonWidth(branch.count, flow.total_actions)}
-                                strokeLinecap="round"
+                                strokeWidth={width}
+                                strokeLinecap="butt"
                                 opacity={opacity}
                             />
-                            {targets.map((target) => (
-                                <path
-                                    key={`r-${branch.key}-${target.key}`}
-                                    d={bezierPath(midRightX, midY, targetX - 8, target.y)}
-                                    fill="none"
-                                    stroke={strokeColor}
-                                    strokeWidth={ribbonWidth(target.count, flow.total_actions)}
-                                    strokeLinecap="round"
-                                    opacity={opacity}
-                                />
-                            ))}
+                            {targets
+                                .filter((target) => !target.isCollapse)
+                                .map((target) => (
+                                    <path
+                                        key={`r-${branch.key}-${target.key}`}
+                                        d={bezierPath(midRightX, target.branchStartY, targetX - 10, target.y)}
+                                        fill="none"
+                                        stroke={strokeColor}
+                                        strokeWidth={target.width}
+                                        strokeLinecap="butt"
+                                        opacity={opacity}
+                                    />
+                                ))}
                         </g>
                     );
                 })}
 
                 {/* Root node (Left) */}
                 <g transform={`translate(${rootX}, ${rootY - 38})`}>
-                    <rect width={rootW} height={76} rx={14} fill="#ffffff" stroke="rgba(0,0,0,0.08)" strokeWidth={1} />
+                    <rect width={rootW} height={76} rx={12} fill="#ffffff" stroke="rgba(0,0,0,0.08)" strokeWidth={1} />
                     <text
                         x={16}
                         y={35}
@@ -192,7 +275,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                     >
                         {flow.total_actions}
                     </text>
-                    <text x={16} y={56} className="fill-zinc-400 text-[12.5px]" style={{ fontFamily: 'inherit' }}>
+                    <text x={16} y={55} className="fill-zinc-500 text-xs" style={{ fontFamily: 'inherit' }}>
                         {flow.total_actions === 1 ? 'action' : 'actions'}
                     </text>
                 </g>
@@ -201,15 +284,22 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                 {positioned.map(({ branch, colorIdx, midY }) => {
                     const palette = BRANCH_PALETTE[colorIdx];
                     const isDimmed = hoveredBranch !== null && hoveredBranch !== branch.key;
+                    const activate = () => navigateBranch(branch);
                     return (
                         <g
                             key={`mid-${branch.key}`}
                             transform={`translate(${midX}, ${midY - 21})`}
-                            className="cursor-pointer"
+                            role="link"
+                            tabIndex={0}
+                            aria-label={`Filter activity by ${branch.label} (${branch.count} actions)`}
+                            className="cursor-pointer outline-none focus-visible:opacity-100"
                             opacity={isDimmed ? 0.4 : 1}
                             onMouseEnter={() => setHoveredBranch(branch.key)}
                             onMouseLeave={() => setHoveredBranch(null)}
-                            onClick={() => navigateBranch(branch)}
+                            onFocus={() => setHoveredBranch(branch.key)}
+                            onBlur={() => setHoveredBranch(null)}
+                            onClick={activate}
+                            onKeyDown={onActivateKey(activate)}
                         >
                             <rect
                                 width={midW}
@@ -217,13 +307,13 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                 rx={12}
                                 fill="#ffffff"
                                 stroke={hoveredBranch === branch.key ? palette.strokeActive : 'rgba(0,0,0,0.08)'}
-                                strokeWidth={1}
+                                strokeWidth={hoveredBranch === branch.key ? 1.5 : 1}
                             />
                             <circle cx={18} cy={21} r={4.5} fill={palette.dot} />
                             <text
                                 x={32}
                                 y={25}
-                                className="fill-zinc-950 text-[13.5px] font-medium"
+                                className="fill-zinc-950 text-[13px] font-medium"
                                 style={{ fontFamily: 'inherit' }}
                             >
                                 {branch.label.length > 18 ? `${branch.label.slice(0, 17)}…` : branch.label}
@@ -232,7 +322,7 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                                 x={midW - 14}
                                 y={25}
                                 textAnchor="end"
-                                className="fill-zinc-400 text-[13px] font-medium"
+                                className="fill-zinc-500 text-[13px] font-medium tabular-nums"
                                 style={{ fontFamily: 'inherit' }}
                             >
                                 {branch.count}
@@ -250,48 +340,91 @@ export default function ActivityFlowChart({ flow }: { flow: ActivityFlowData }) 
                             key={`targets-${branch.key}`}
                             opacity={isDimmed ? 0.35 : 1}
                             onMouseEnter={() => setHoveredBranch(branch.key)}
-                            onMouseLeave={() => setHoveredBranch(null)}
+                            onMouseLeave={() => {
+                                setHoveredBranch(null);
+                                setHoveredTargetKey(null);
+                            }}
                         >
-                            {targets.map((target) => (
-                                <g
-                                    key={`t-${branch.key}-${target.key}`}
-                                    transform={`translate(${targetX}, ${target.y})`}
-                                    className="cursor-pointer"
-                                    onClick={() => {
-                                        if (target.isOverflow) {
-                                            setExpandedBranches((prev) => ({
-                                                ...prev,
-                                                [branch.key]: !prev[branch.key],
-                                            }));
-                                        } else {
-                                            navigateTarget(branch, target.serverSlug);
-                                        }
-                                    }}
-                                >
-                                    <circle cx={0} cy={0} r={3.5} fill={target.isOverflow ? '#a1a1aa' : palette.dot} />
-                                    <text
-                                        x={14}
-                                        y={4}
-                                        className={
+                            {targets.map((target) => {
+                                const rowKey = `${branch.key}-${target.key}`;
+                                const isRowHovered = hoveredTargetKey === rowKey;
+                                const activate = () => {
+                                    if (target.isOverflow || target.isCollapse) {
+                                        toggleExpand(branch.key);
+                                    } else {
+                                        navigateTarget(branch, target.serverSlug);
+                                    }
+                                };
+
+                                return (
+                                    <g
+                                        key={`t-${rowKey}`}
+                                        transform={`translate(${targetX}, ${target.y})`}
+                                        role={target.isOverflow || target.isCollapse ? 'button' : 'link'}
+                                        tabIndex={0}
+                                        aria-label={
                                             target.isOverflow
-                                                ? 'fill-zinc-500 text-[13px] font-medium'
-                                                : 'fill-zinc-900 text-[13.5px] font-medium'
+                                                ? `Expand ${target.label} for ${branch.label}`
+                                                : target.isCollapse
+                                                  ? `Collapse targets for ${branch.label}`
+                                                  : `Filter activity by ${branch.label} on ${target.label} (${target.count} actions)`
                                         }
-                                        style={{ fontFamily: 'inherit' }}
+                                        className="cursor-pointer outline-none"
+                                        onMouseEnter={() => setHoveredTargetKey(rowKey)}
+                                        onMouseLeave={() => setHoveredTargetKey(null)}
+                                        onFocus={() => {
+                                            setHoveredBranch(branch.key);
+                                            setHoveredTargetKey(rowKey);
+                                        }}
+                                        onBlur={() => {
+                                            setHoveredBranch(null);
+                                            setHoveredTargetKey(null);
+                                        }}
+                                        onClick={activate}
+                                        onKeyDown={onActivateKey(activate)}
                                     >
-                                        {target.label.length > 26 ? `${target.label.slice(0, 25)}…` : target.label}
-                                    </text>
-                                    <text
-                                        x={276}
-                                        y={4}
-                                        textAnchor="end"
-                                        className="fill-zinc-400 text-[13px]"
-                                        style={{ fontFamily: 'inherit' }}
-                                    >
-                                        {target.count}
-                                    </text>
-                                </g>
-                            ))}
+                                        <rect
+                                            x={-10}
+                                            y={-13}
+                                            width={296}
+                                            height={26}
+                                            rx={7}
+                                            fill={isRowHovered ? '#f4f4f5' : 'transparent'}
+                                        />
+                                        {!target.isCollapse && (
+                                            <circle
+                                                cx={0}
+                                                cy={0}
+                                                r={3.5}
+                                                fill={target.isOverflow ? '#71717a' : palette.dot}
+                                            />
+                                        )}
+                                        <text
+                                            x={target.isCollapse ? 0 : 14}
+                                            y={4}
+                                            className={
+                                                target.isOverflow || target.isCollapse
+                                                    ? 'fill-zinc-500 text-xs font-medium'
+                                                    : 'fill-zinc-900 text-[13px] font-medium'
+                                            }
+                                            style={{ fontFamily: 'inherit' }}
+                                        >
+                                            {target.label.length > 26 ? `${target.label.slice(0, 25)}…` : target.label}
+                                        </text>
+                                        {!target.isCollapse && (
+                                            <text
+                                                x={276}
+                                                y={4}
+                                                textAnchor="end"
+                                                className="fill-zinc-500 text-[13px] tabular-nums"
+                                                style={{ fontFamily: 'inherit' }}
+                                            >
+                                                {target.count}
+                                            </text>
+                                        )}
+                                    </g>
+                                );
+                            })}
                         </g>
                     );
                 })}

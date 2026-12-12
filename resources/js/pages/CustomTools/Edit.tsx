@@ -2,7 +2,21 @@ import { Head, Link, router, useForm } from '@inertiajs/react';
 import { Play, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import ToolTesterDrawer, { type TestableTool } from '../../components/ToolTesterDrawer';
-import { Badge, Button, Card, FieldError, Input, Select, Textarea, ToggleSwitch } from '../../components/ui';
+import {
+    Badge,
+    Button,
+    Card,
+    ConfirmDialog,
+    DangerZone,
+    Field,
+    FieldError,
+    Input,
+    PageHeader,
+    SegmentedControl,
+    Select,
+    Textarea,
+    ToggleSwitch,
+} from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { CustomTool, CustomToolCredentialBinding } from '../../types';
 
@@ -173,6 +187,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
     const [params, setParams] = useState<BuilderParam[]>(() => schemaToParams(initialSchema));
     const [slugTouched, setSlugTouched] = useState(isEdit);
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
+    const [confirmDelete, setConfirmDelete] = useState(false);
 
     const form = useForm<{
         name: string;
@@ -272,38 +287,34 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
         <AppLayout>
             <Head title={isEdit ? tool.name : 'New Custom Tool'} />
 
-            <header className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <p className="text-[13px] text-zinc-500">
-                        <Link href="/custom-tools" className="hover:text-zinc-950">
-                            Custom Tools
-                        </Link>{' '}
-                        / {isEdit ? tool.name : 'New'}
-                    </p>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">
-                            {isEdit ? tool.name : 'Create custom tool'}
-                        </h1>
-                        {isEdit && (
+            <PageHeader
+                backHref="/custom-tools"
+                backLabel="Custom Tools"
+                title={isEdit ? tool.name : 'Create custom tool'}
+                badges={
+                    isEdit ? (
+                        <>
                             <code className="rounded-lg bg-white px-2 py-0.5 font-mono text-xs text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.08)]">
                                 {tool.exposed_name}
                             </code>
+                            {!tool.is_enabled && <Badge tone="red">Disabled</Badge>}
+                        </>
+                    ) : undefined
+                }
+                actions={
+                    <>
+                        {!isEdit && (
+                            <Button type="button" onClick={loadYouTrackTemplate}>
+                                <Sparkles className="size-3.5" />
+                                Load YouTrack upload template
+                            </Button>
                         )}
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                    {!isEdit && (
-                        <Button type="button" onClick={loadYouTrackTemplate}>
-                            <Sparkles className="size-3.5" />
-                            Load YouTrack upload template
-                        </Button>
-                    )}
-                    {isEdit && (
-                        <>
+                        {isEdit && (
                             <Button
                                 type="button"
-                                variant="primary"
+                                variant="default"
+                                disabled={form.isDirty}
+                                title={form.isDirty ? 'Save your changes before testing this tool.' : undefined}
                                 onClick={() =>
                                     setTestingTool({
                                         targetKind: 'custom_tool',
@@ -311,37 +322,25 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                         name: tool.exposed_name,
                                         description: tool.description,
                                         inputSchema: tool.input_schema,
+                                        readOnlyHint: false,
                                     })
                                 }
                             >
                                 <Play className="size-3.5" />
-                                Test tool
+                                {form.isDirty ? 'Save to test' : 'Test tool'}
                             </Button>
-                            <Button
-                                type="button"
-                                variant="danger"
-                                onClick={() => {
-                                    if (window.confirm(`Delete custom tool "${tool.name}"?`)) {
-                                        router.delete(`/custom-tools/${tool.id}`);
-                                    }
-                                }}
-                            >
-                                <Trash2 className="size-3.5" />
-                                Delete
-                            </Button>
-                        </>
-                    )}
-                </div>
-            </header>
+                        )}
+                    </>
+                }
+            />
 
-            <form onSubmit={submit} className="flex flex-col gap-6">
+            <form id="custom-tool-form" onSubmit={submit} className="flex flex-col gap-6 pb-16">
                 <Card
-                    title="Tool identity & runtime limits"
+                    title="Tool identity and runtime limits"
                     description="Tools are exposed to assigned machines and projects under the immutable custom__<slug> name."
                 >
                     <div className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-                        <div>
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">Display name</label>
+                        <Field label="Display name" error={form.errors.name} required>
                             <Input
                                 value={form.data.name}
                                 onChange={(e) => {
@@ -354,16 +353,18 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 placeholder="YouTrack Upload Attachment"
                                 required
                             />
-                            <FieldError message={form.errors.name} />
-                        </div>
+                        </Field>
 
-                        <div>
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Slug{' '}
-                                <span className="font-normal text-zinc-400">
-                                    (exposed as custom__{form.data.slug || '<slug>'})
-                                </span>
-                            </label>
+                        <Field
+                            label="Slug"
+                            hint={
+                                isEdit
+                                    ? 'Immutable after creation.'
+                                    : `Exposed as custom__${form.data.slug || '<slug>'}`
+                            }
+                            error={form.errors.slug}
+                            required
+                        >
                             <Input
                                 value={form.data.slug}
                                 disabled={isEdit}
@@ -375,59 +376,50 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 className="font-mono text-xs"
                                 required
                             />
-                            <FieldError message={form.errors.slug} />
-                        </div>
+                        </Field>
 
-                        <div className="sm:col-span-2">
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Description (shown to AI agents in tools/list)
-                            </label>
+                        <Field
+                            label="Description"
+                            hint="Shown to AI agents in tools/list."
+                            error={form.errors.description}
+                            required
+                            className="sm:col-span-2"
+                        >
                             <Input
                                 value={form.data.description}
                                 onChange={(e) => form.setData('description', e.target.value)}
                                 placeholder="Attach a staged file to a YouTrack issue."
                                 required
                             />
-                            <FieldError message={form.errors.description} />
-                        </div>
+                        </Field>
 
-                        <div className="sm:col-span-2">
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Allowed outbound HTTPS hosts (comma-separated)
-                            </label>
+                        <Field
+                            label="Allowed outbound HTTPS hosts (comma-separated)"
+                            hint="Leave empty for pure computation tools (blocks all ctx.fetch calls). Required when binding credentials."
+                            error={form.errors.allowed_hosts}
+                            className="sm:col-span-2"
+                        >
                             <Input
                                 value={form.data.allowed_hosts}
                                 onChange={(e) => form.setData('allowed_hosts', e.target.value)}
-                                placeholder="youtrack.example.com, *.internal.example.com"
+                                placeholder="youtrack.example.com, api.example.com:8443"
                                 className="font-mono text-xs"
                             />
-                            <p className="mt-1 text-[11px] text-zinc-400">
-                                Leave empty for pure computation tools (blocks all ctx.fetch calls). Required when
-                                binding credentials.
-                            </p>
-                            <FieldError message={form.errors.allowed_hosts} />
-                        </div>
+                        </Field>
 
-                        <div>
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Timeout (ms, 1000–30000)
-                            </label>
+                        <Field label="Timeout (ms, 1000–30000)" error={form.errors.timeout_ms}>
                             <Input
                                 type="number"
                                 min={1000}
                                 max={30000}
                                 value={form.data.timeout_ms}
                                 onChange={(e) =>
-                                    form.setData('timeout_ms', Number.parseInt(e.target.value, 10) || 10000)
+                                    form.setData('timeout_ms', Number.parseInt(e.target.value, 10) || 15000)
                                 }
                             />
-                            <FieldError message={form.errors.timeout_ms} />
-                        </div>
+                        </Field>
 
-                        <div>
-                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                Memory limit (MB, 4–64)
-                            </label>
+                        <Field label="Memory limit (MB, 4–64)" error={form.errors.memory_limit_mb}>
                             <Input
                                 type="number"
                                 min={4}
@@ -437,14 +429,15 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                     form.setData('memory_limit_mb', Number.parseInt(e.target.value, 10) || 16)
                                 }
                             />
-                            <FieldError message={form.errors.memory_limit_mb} />
-                        </div>
+                        </Field>
 
-                        <div className="flex items-center justify-between rounded-xl bg-[#f7f7f8] px-4 py-3 sm:col-span-2">
+                        <div className="flex items-center justify-between gap-4 rounded-xl bg-canvas px-4 py-3 sm:col-span-2">
                             <div>
-                                <div className="text-[13px] font-medium text-zinc-900">Tool enabled</div>
+                                <div className="text-[13px] font-medium text-zinc-900">
+                                    Tool enabled <span className="font-normal text-zinc-500">(applied on save)</span>
+                                </div>
                                 <div className="text-xs text-zinc-500">
-                                    Disable globally to immediately stop all agents from calling this tool.
+                                    Disable globally to stop all agents from calling this tool.
                                 </div>
                             </div>
                             <ToggleSwitch
@@ -470,7 +463,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                         {credentials.length === 0 ? (
                             <p className="text-[13px] text-zinc-500">
                                 No static credentials yet.{' '}
-                                <Link href="/credentials" className="text-zinc-900 underline">
+                                <Link href="/credentials" className="font-medium text-zinc-900 underline">
                                     Create a credential with Allowed Hosts
                                 </Link>{' '}
                                 to bind it here.
@@ -483,30 +476,21 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 return (
                                     <div
                                         key={idx}
-                                        className="grid gap-3 rounded-xl bg-[#f7f7f8] p-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
+                                        className="grid gap-3 rounded-xl bg-canvas p-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end"
                                     >
-                                        <div>
-                                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                JS Alias
-                                            </label>
+                                        <Field label="JS alias">
                                             <Input
                                                 value={binding.alias}
                                                 onChange={(e) => {
                                                     const next = [...form.data.credential_bindings];
-                                                    next[idx] = {
-                                                        ...next[idx],
-                                                        alias: e.target.value,
-                                                    };
+                                                    next[idx] = { ...next[idx], alias: e.target.value };
                                                     form.setData('credential_bindings', next);
                                                 }}
                                                 placeholder="YOUTRACK_TOKEN"
                                                 className="font-mono text-xs"
                                             />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-xs font-medium text-zinc-700">
-                                                Vault Credential
-                                            </label>
+                                        </Field>
+                                        <Field label="Vault credential">
                                             <Select
                                                 value={binding.credential_id}
                                                 onChange={(e) => {
@@ -523,20 +507,21 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                         {c.name}{' '}
                                                         {c.allowed_hosts.length > 0
                                                             ? `(${c.allowed_hosts.join(', ')})`
-                                                            : '(no allowed hosts!)'}
+                                                            : '(no allowed hosts)'}
                                                     </option>
                                                 ))}
                                             </Select>
                                             {selectedCred && selectedCred.allowed_hosts.length === 0 && (
-                                                <p className="mt-1 text-[11px] text-amber-700">
+                                                <span className="mt-1 block text-xs text-amber-800">
                                                     Set Allowed Hosts on this credential before saving.
-                                                </p>
+                                                </span>
                                             )}
-                                        </div>
+                                        </Field>
                                         <Button
                                             type="button"
                                             size="sm"
-                                            variant="danger"
+                                            variant="ghost-danger"
+                                            aria-label={`Remove binding ${binding.alias || idx + 1}`}
                                             onClick={() =>
                                                 form.setData(
                                                     'credential_bindings',
@@ -555,39 +540,25 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                 </Card>
 
                 <Card
-                    title="Input Schema"
-                    description='Define tool arguments. Mark a string parameter as "Staged file upload" (x-mcp-upload: true) to automatically enable mcp_manager__create_upload for agents.'
+                    title="Input schema"
+                    description='Define tool arguments. Mark a string parameter as "Staged file upload" (x-mcp-upload) to automatically expose mcp_manager__create_upload to agents.'
                     action={
-                        <div className="inline-flex rounded-lg bg-[#f7f7f8] p-0.5 text-xs shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
-                            <button
-                                type="button"
-                                disabled={!canUseBuilder}
-                                title={
-                                    canUseBuilder
+                        <SegmentedControl
+                            ariaLabel="Schema editor mode"
+                            value={schemaMode}
+                            onChange={switchSchemaMode}
+                            options={[
+                                {
+                                    value: 'builder',
+                                    label: 'Visual builder',
+                                    disabled: !canUseBuilder,
+                                    title: canUseBuilder
                                         ? undefined
-                                        : 'Visual builder is disabled because this schema uses advanced JSON Schema keywords.'
-                                }
-                                onClick={() => switchSchemaMode('builder')}
-                                className={`rounded-md px-2.5 py-1 font-medium ${
-                                    schemaMode === 'builder'
-                                        ? 'bg-white text-zinc-950 shadow-xs'
-                                        : canUseBuilder
-                                          ? 'cursor-pointer text-zinc-500'
-                                          : 'cursor-not-allowed text-zinc-300'
-                                }`}
-                            >
-                                Visual builder
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => switchSchemaMode('json')}
-                                className={`cursor-pointer rounded-md px-2.5 py-1 font-medium ${
-                                    schemaMode === 'json' ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-500'
-                                }`}
-                            >
-                                Raw JSON
-                            </button>
-                        </div>
+                                        : 'Visual builder is disabled because this schema uses advanced JSON Schema keywords.',
+                                },
+                                { value: 'json', label: 'Raw JSON' },
+                            ]}
+                        />
                     }
                 >
                     <div className="flex flex-col gap-3 px-5 pb-5">
@@ -596,12 +567,9 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 {params.map((p, idx) => (
                                     <div
                                         key={idx}
-                                        className="grid gap-2.5 rounded-xl bg-[#f7f7f8] p-3 sm:grid-cols-[1fr_110px_1.5fr_auto] sm:items-end"
+                                        className="grid gap-2.5 rounded-xl bg-canvas p-3 sm:grid-cols-[1fr_116px_1.5fr_auto] sm:items-end"
                                     >
-                                        <div>
-                                            <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                                                Parameter
-                                            </label>
+                                        <Field label="Parameter">
                                             <Input
                                                 value={p.name}
                                                 onChange={(e) => {
@@ -612,11 +580,8 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                 placeholder="issue_id"
                                                 className="font-mono text-xs"
                                             />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                                                Type
-                                            </label>
+                                        </Field>
+                                        <Field label="Type">
                                             <Select
                                                 value={p.isUpload ? 'string' : p.type}
                                                 disabled={p.isUpload}
@@ -634,28 +599,23 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                 <option value="number">number</option>
                                                 <option value="boolean">boolean</option>
                                             </Select>
-                                        </div>
-                                        <div>
-                                            <label className="mb-1 block text-[11px] font-medium text-zinc-600">
-                                                Description
-                                            </label>
+                                        </Field>
+                                        <Field label="Description">
                                             <Input
                                                 value={p.description}
                                                 onChange={(e) => {
                                                     const next = [...params];
-                                                    next[idx] = {
-                                                        ...p,
-                                                        description: e.target.value,
-                                                    };
+                                                    next[idx] = { ...p, description: e.target.value };
                                                     syncParams(next);
                                                 }}
                                                 placeholder="Target issue key"
                                             />
-                                        </div>
+                                        </Field>
                                         <Button
                                             type="button"
                                             size="sm"
-                                            variant="danger"
+                                            variant="ghost-danger"
+                                            aria-label={`Remove parameter ${p.name || idx + 1}`}
                                             onClick={() => syncParams(params.filter((_, i) => i !== idx))}
                                         >
                                             <Trash2 className="size-3.5" />
@@ -668,10 +628,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                                     checked={p.required}
                                                     onChange={(e) => {
                                                         const next = [...params];
-                                                        next[idx] = {
-                                                            ...p,
-                                                            required: e.target.checked,
-                                                        };
+                                                        next[idx] = { ...p, required: e.target.checked };
                                                         syncParams(next);
                                                     }}
                                                     className="size-3.5 rounded accent-ink"
@@ -726,7 +683,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                                 rows={10}
                                 value={form.data.input_schema_json}
                                 onChange={(e) => form.setData('input_schema_json', e.target.value)}
-                                className="font-mono text-xs"
+                                className="bg-canvas font-mono text-xs"
                             />
                         )}
                         <FieldError message={form.errors.input_schema_json} />
@@ -735,7 +692,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
 
                 <Card
                     title="JavaScript implementation"
-                    description="Export a default async function (args, ctx). Available APIs: ctx.secret(alias), ctx.basicAuth(user, handle), ctx.fetch(url, init), ctx.uploads.get(id), console.log(...)."
+                    description="Export a default async function (args, ctx) running in an isolated QuickJS sandbox."
                 >
                     <div className="flex flex-col gap-3 px-5 pb-5">
                         <div className="flex flex-wrap gap-1.5">
@@ -749,7 +706,7 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                             rows={16}
                             value={form.data.code}
                             onChange={(e) => form.setData('code', e.target.value)}
-                            className="font-mono text-xs leading-relaxed"
+                            className="resize-y bg-canvas font-mono text-xs leading-relaxed whitespace-pre"
                             spellCheck={false}
                             required
                         />
@@ -757,18 +714,58 @@ export default function CustomToolsEdit({ tool, bindings, credentials }: Props) 
                     </div>
                 </Card>
 
-                <div className="flex items-center justify-end gap-3">
+                {isEdit && (
+                    <DangerZone
+                        description={`Deleting "${tool.name}" permanently removes its code, credential bindings, and every machine or project assignment.`}
+                        buttonLabel="Delete custom tool"
+                        onAction={() => setConfirmDelete(true)}
+                    />
+                )}
+            </form>
+
+            {/* Sticky bottom save bar */}
+            <div className="sticky bottom-4 z-20 mx-auto flex w-full items-center justify-between gap-4 rounded-xl bg-white/95 px-5 py-3 shadow-[0_0_0_1px_rgb(0_0_0/0.08),0_8px_24px_rgb(0_0_0/0.08)] backdrop-blur-sm">
+                <div className="text-[13px] text-zinc-600">
+                    {form.isDirty ? (
+                        <span className="font-medium text-amber-800">Unsaved changes</span>
+                    ) : isEdit ? (
+                        <span>All changes saved</span>
+                    ) : (
+                        <span>Ready to create custom tool</span>
+                    )}
+                </div>
+                <div className="flex items-center gap-2">
                     <Link
                         href="/custom-tools"
-                        className="inline-flex h-9 items-center rounded-[10px] bg-white px-4 text-sm font-medium text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.09)] hover:bg-zinc-50"
+                        className="inline-flex h-9 items-center rounded-[10px] bg-white px-3.5 text-sm font-medium text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.09)] hover:bg-zinc-50"
                     >
                         Cancel
                     </Link>
-                    <Button type="submit" variant="primary" disabled={form.processing}>
+                    <Button
+                        type="submit"
+                        form="custom-tool-form"
+                        variant="primary"
+                        disabled={form.processing || (isEdit && !form.isDirty)}
+                    >
                         {form.processing ? 'Saving…' : isEdit ? 'Save changes' : 'Create custom tool'}
                     </Button>
                 </div>
-            </form>
+            </div>
+
+            {isEdit && (
+                <ConfirmDialog
+                    open={confirmDelete}
+                    title={`Delete "${tool.name}"?`}
+                    description="This permanently removes the custom tool, unbinds its credentials, and removes it from every machine and project."
+                    confirmLabel="Delete custom tool"
+                    onConfirm={() => {
+                        router.delete(`/custom-tools/${tool.id}`, {
+                            onFinish: () => setConfirmDelete(false),
+                        });
+                    }}
+                    onCancel={() => setConfirmDelete(false)}
+                />
+            )}
 
             <ToolTesterDrawer tool={testingTool} onClose={() => setTestingTool(null)} />
         </AppLayout>

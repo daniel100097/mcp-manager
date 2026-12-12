@@ -1,13 +1,16 @@
-import { Form, Head, Link, router } from '@inertiajs/react';
-import { ArrowLeft, ExternalLink, Play, RefreshCw, Settings2, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Form, Head, router } from '@inertiajs/react';
+import { ExternalLink, Play, RefreshCw, Search, Settings2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import ToolTesterDrawer, { type TestableTool } from '../../components/ToolTesterDrawer';
 import {
     Badge,
     Button,
     Card,
-    FieldError,
+    ConfirmDialog,
+    DangerZone,
+    Field,
     Input,
+    PageHeader,
     Select,
     Textarea,
     ToggleSwitch,
@@ -34,10 +37,42 @@ interface Props {
     has_oauth_client_secret?: boolean;
 }
 
+function formatSyncStatus(status: string): { label: string; tone: 'green' | 'red' | 'amber' } {
+    switch (status) {
+        case 'ok':
+            return { label: 'Synced', tone: 'green' };
+        case 'auth_required':
+            return { label: 'Auth required', tone: 'amber' };
+        case 'error':
+            return { label: 'Sync error', tone: 'red' };
+        default:
+            return { label: 'Pending sync', tone: 'amber' };
+    }
+}
+
+function formatAuthMode(mode: string): string {
+    switch (mode) {
+        case 'none':
+            return 'No authentication';
+        case 'bearer_token':
+            return 'Bearer token';
+        case 'custom_header':
+            return 'Custom HTTP header';
+        case 'query_param':
+            return 'Query parameter';
+        case 'oauth2':
+            return 'OAuth 2.1';
+        default:
+            return mode.replace('_', ' ');
+    }
+}
+
 export default function McpServersShow({ server, tools, credentials, attached_credential }: Props) {
     const [showConfig, setShowConfig] = useState(false);
     const [authMode, setAuthMode] = useState(server.auth_mode);
+    const [toolSearch, setToolSearch] = useState('');
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
+    const [confirmDelete, setConfirmDelete] = useState(false);
 
     const toggleServer = (next: boolean) => {
         router.patch(`/mcp-servers/${server.id}`, { is_enabled: next }, { preserveScroll: true });
@@ -51,78 +86,87 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
         router.post(`/mcp-servers/${server.id}/sync`, {}, { preserveScroll: true });
     };
 
-    const deleteServer = () => {
-        if (!window.confirm(`Delete MCP server "${server.name}" and its synced tools?`)) return;
-        router.delete(`/mcp-servers/${server.id}`);
-    };
-
     const activeTools = tools.filter((t) => !t.is_removed_upstream);
     const removedTools = tools.filter((t) => t.is_removed_upstream);
     const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
+    const syncInfo = formatSyncStatus(server.sync_status);
+
+    const filteredTools = useMemo(() => {
+        const q = toolSearch.trim().toLowerCase();
+        if (!q) return tools;
+        return tools.filter(
+            (t) =>
+                t.exposed_name.toLowerCase().includes(q) ||
+                t.upstream_name.toLowerCase().includes(q) ||
+                (t.description?.toLowerCase().includes(q) ?? false),
+        );
+    }, [tools, toolSearch]);
 
     return (
         <AppLayout>
             <Head title={server.name} />
 
-            <header className="flex flex-wrap items-start justify-between gap-4">
-                <div className="min-w-0">
-                    <Link
-                        href="/mcp-servers"
-                        className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500 hover:text-zinc-950"
-                    >
-                        <ArrowLeft className="size-3.5" />
-                        MCP Servers
-                    </Link>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">{server.name}</h1>
-                        <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
-                        <Badge
-                            tone={
-                                server.sync_status === 'ok' ? 'green' : server.sync_status === 'error' ? 'red' : 'amber'
-                            }
-                        >
-                            {server.sync_status.replace('_', ' ')}
-                        </Badge>
+            <PageHeader
+                backHref="/mcp-servers"
+                backLabel="MCP Servers"
+                title={server.name}
+                subtitle={server.endpoint_url}
+                badges={
+                    <>
+                        {!server.is_enabled && <Badge tone="red">Disabled</Badge>}
+                        <Badge tone={syncInfo.tone}>{syncInfo.label}</Badge>
                         {server.detected_protocol_version && (
                             <Badge tone="neutral">MCP {server.detected_protocol_version}</Badge>
                         )}
-                    </div>
-                    <p className="mt-1 truncate font-mono text-xs text-zinc-500">{server.endpoint_url}</p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                    {server.auth_mode === 'oauth2' && (
-                        <Button
-                            variant="primary"
-                            onClick={() => router.post(`/mcp-servers/${server.id}/oauth/redirect`)}
-                        >
-                            <ExternalLink className="size-3.5" />
-                            {attached_credential?.oauth_status === 'connected' ? 'Reconnect OAuth' : 'Connect OAuth'}
+                    </>
+                }
+                actions={
+                    <>
+                        {server.auth_mode === 'oauth2' && (
+                            <Button
+                                variant="primary"
+                                onClick={() => router.post(`/mcp-servers/${server.id}/oauth/redirect`)}
+                            >
+                                <ExternalLink className="size-3.5" />
+                                {attached_credential?.oauth_status === 'connected'
+                                    ? 'Reconnect OAuth'
+                                    : 'Connect OAuth'}
+                            </Button>
+                        )}
+                        <Button onClick={syncNow}>
+                            <RefreshCw className="size-3.5" />
+                            Sync tools
                         </Button>
-                    )}
-                    <Button onClick={syncNow}>
-                        <RefreshCw className="size-3.5" />
-                        Sync tools
-                    </Button>
-                    <Button onClick={() => setShowConfig((v) => !v)}>
-                        <Settings2 className="size-3.5" />
-                        {showConfig ? 'Hide settings' : 'Settings'}
-                    </Button>
-                    <ToggleSwitch checked={server.is_enabled} onChange={toggleServer} label={`Enable ${server.name}`} />
-                </div>
-            </header>
+                        <Button onClick={() => setShowConfig((v) => !v)}>
+                            <Settings2 className="size-3.5" />
+                            {showConfig ? 'Hide settings' : 'Settings'}
+                        </Button>
+                        <div className="flex items-center gap-2 rounded-[10px] bg-white px-3 py-1.5 shadow-[0_0_0_1px_rgb(0_0_0/0.08)]">
+                            <span className="text-xs font-medium text-zinc-700">Enabled</span>
+                            <ToggleSwitch
+                                checked={server.is_enabled}
+                                onChange={toggleServer}
+                                label={`Enable ${server.name}`}
+                            />
+                        </div>
+                    </>
+                }
+            />
 
             {server.last_sync_error && (
-                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-700">
+                <div
+                    role="alert"
+                    className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-danger"
+                >
                     <span className="font-medium">Last sync error:</span> {server.last_sync_error}
                 </div>
             )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-2xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-400">Authentication</div>
+                <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
+                    <div className="text-xs text-zinc-500">Authentication</div>
                     <div className="mt-1 flex items-center gap-2 text-sm font-medium text-zinc-950">
-                        <span>{server.auth_mode.replace('_', ' ')}</span>
+                        <span>{formatAuthMode(server.auth_mode)}</span>
                         {attached_credential?.oauth_status && (
                             <Badge tone={attached_credential.oauth_status === 'connected' ? 'green' : 'amber'}>
                                 {attached_credential.oauth_status}
@@ -134,8 +178,8 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                     )}
                 </div>
 
-                <div className="rounded-2xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-400">Discovered tools</div>
+                <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
+                    <div className="text-xs text-zinc-500">Discovered tools</div>
                     <div className="mt-1 text-sm font-medium text-zinc-950">
                         {activeTools.filter((t) => t.is_enabled).length} enabled of {activeTools.length}
                     </div>
@@ -146,8 +190,8 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                     </div>
                 </div>
 
-                <div className="rounded-2xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-400">Last synced</div>
+                <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
+                    <div className="text-xs text-zinc-500">Last synced</div>
                     <div className="mt-1 text-sm font-medium text-zinc-950">
                         {formatRelativeTime(server.last_synced_at)}
                     </div>
@@ -156,15 +200,7 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
             </div>
 
             {showConfig && (
-                <Card
-                    title="Server settings"
-                    action={
-                        <Button size="sm" variant="danger" onClick={deleteServer}>
-                            <Trash2 className="size-3.5" />
-                            Delete server
-                        </Button>
-                    }
-                >
+                <Card title="Server settings">
                     <Form
                         action={`/mcp-servers/${server.id}`}
                         method="patch"
@@ -173,18 +209,11 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                     >
                         {({ errors, processing }) => (
                             <>
-                                <div>
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Display name
-                                    </label>
+                                <Field label="Display name" error={errors.name} required>
                                     <Input name="name" defaultValue={server.name} required />
-                                    <FieldError message={errors.name} />
-                                </div>
+                                </Field>
 
-                                <div>
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Timeout (ms)
-                                    </label>
+                                <Field label="Timeout (ms)" error={errors.timeout_ms}>
                                     <Input
                                         name="timeout_ms"
                                         type="number"
@@ -192,13 +221,14 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                         max={60000}
                                         defaultValue={server.timeout_ms ?? 30000}
                                     />
-                                    <FieldError message={errors.timeout_ms} />
-                                </div>
+                                </Field>
 
-                                <div className="sm:col-span-2">
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Endpoint URL
-                                    </label>
+                                <Field
+                                    label="Endpoint URL"
+                                    error={errors.endpoint_url}
+                                    required
+                                    className="sm:col-span-2"
+                                >
                                     <Input
                                         name="endpoint_url"
                                         type="url"
@@ -206,31 +236,23 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                         className="font-mono"
                                         required
                                     />
-                                    <FieldError message={errors.endpoint_url} />
-                                </div>
+                                </Field>
 
-                                <div>
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Authentication mode
-                                    </label>
+                                <Field label="Authentication mode" error={errors.auth_mode}>
                                     <Select
                                         name="auth_mode"
                                         value={authMode}
                                         onChange={(e) => setAuthMode(e.target.value)}
                                     >
-                                        <option value="none">None</option>
+                                        <option value="none">No authentication</option>
                                         <option value="bearer_token">Bearer token</option>
                                         <option value="custom_header">Custom HTTP header</option>
                                         <option value="query_param">Query parameter</option>
                                         <option value="oauth2">OAuth 2.1</option>
                                     </Select>
-                                    <FieldError message={errors.auth_mode} />
-                                </div>
+                                </Field>
 
-                                <div>
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Newly synced tools default
-                                    </label>
+                                <Field label="Newly synced tools default">
                                     <Select
                                         name="default_new_tools_mode"
                                         defaultValue={server.default_new_tools_mode ?? 'enable_all'}
@@ -239,13 +261,15 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                         <option value="read_only_hint_only">Read-only hinted only</option>
                                         <option value="disable_all">Disable all</option>
                                     </Select>
-                                </div>
+                                </Field>
 
                                 {needsStaticCredential && (
-                                    <div className="sm:col-span-2">
-                                        <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                            Static secret credential
-                                        </label>
+                                    <Field
+                                        label="Static secret credential"
+                                        error={errors.credential_id}
+                                        required
+                                        className="sm:col-span-2"
+                                    >
                                         <Select name="credential_id" defaultValue={server.credential_id ?? ''} required>
                                             <option value="">Select a credential…</option>
                                             {credentials.map((cred) => (
@@ -254,76 +278,68 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                                 </option>
                                             ))}
                                         </Select>
-                                        <FieldError message={errors.credential_id} />
-                                    </div>
+                                    </Field>
                                 )}
 
                                 {authMode === 'custom_header' && (
                                     <>
-                                        <div>
-                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                                Header name
-                                            </label>
+                                        <Field label="Header name" error={errors.header_name} required>
                                             <Input
                                                 name="header_name"
                                                 defaultValue={server.auth_injection_config?.header_name ?? ''}
                                                 required
                                             />
-                                            <FieldError message={errors.header_name} />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                                Scheme prefix (optional)
-                                            </label>
+                                        </Field>
+                                        <Field label="Scheme prefix (optional)">
                                             <Input
                                                 name="scheme"
                                                 defaultValue={server.auth_injection_config?.scheme ?? ''}
                                             />
-                                        </div>
+                                        </Field>
                                     </>
                                 )}
 
                                 {authMode === 'query_param' && (
-                                    <div className="sm:col-span-2">
-                                        <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                            Query parameter name
-                                        </label>
+                                    <Field
+                                        label="Query parameter name"
+                                        error={errors.query_param}
+                                        required
+                                        className="sm:col-span-2"
+                                    >
                                         <Input
                                             name="query_param"
                                             defaultValue={server.auth_injection_config?.query_param ?? ''}
                                             required
                                         />
-                                        <FieldError message={errors.query_param} />
-                                    </div>
+                                    </Field>
                                 )}
 
                                 {authMode === 'oauth2' && (
                                     <>
-                                        <div>
-                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                                Pre-registered Client ID (optional)
-                                            </label>
+                                        <Field
+                                            label="Pre-registered Client ID (optional)"
+                                            error={errors.oauth_client_id}
+                                        >
                                             <Input name="oauth_client_id" placeholder="Leave blank for CIMD / DCR" />
-                                            <FieldError message={errors.oauth_client_id} />
-                                        </div>
-                                        <div>
-                                            <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                                Pre-registered Client Secret (optional)
-                                            </label>
+                                        </Field>
+                                        <Field
+                                            label="Pre-registered Client Secret (optional)"
+                                            error={errors.oauth_client_secret}
+                                        >
                                             <Input
                                                 name="oauth_client_secret"
                                                 type="password"
                                                 placeholder="Leave blank to keep existing"
                                             />
-                                            <FieldError message={errors.oauth_client_secret} />
-                                        </div>
+                                        </Field>
                                     </>
                                 )}
 
-                                <div className="sm:col-span-2">
-                                    <label className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                        Extra static headers JSON (optional)
-                                    </label>
+                                <Field
+                                    label="Extra static headers JSON (optional)"
+                                    error={errors.extra_headers_json}
+                                    className="sm:col-span-2"
+                                >
                                     <Textarea
                                         name="extra_headers_json"
                                         rows={2}
@@ -336,12 +352,11 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                         placeholder='{"X-Workspace-Id": "acme"}'
                                         className="font-mono text-xs"
                                     />
-                                    <FieldError message={errors.extra_headers_json} />
-                                </div>
+                                </Field>
 
                                 <div className="sm:col-span-2">
                                     <Button type="submit" variant="primary" disabled={processing}>
-                                        Save changes
+                                        {processing ? 'Saving…' : 'Save changes'}
                                     </Button>
                                 </div>
                             </>
@@ -353,69 +368,118 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
             <Card
                 title={`Tools (${activeTools.length})`}
                 description="Toggle server-level default availability or test any tool interactively."
+                action={
+                    tools.length > 4 ? (
+                        <div className="relative w-52">
+                            <Search
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-zinc-400"
+                            />
+                            <Input
+                                aria-label="Filter tools"
+                                value={toolSearch}
+                                onChange={(e) => setToolSearch(e.target.value)}
+                                placeholder="Filter tools…"
+                                className="h-8 pl-8 text-xs"
+                            />
+                        </div>
+                    ) : undefined
+                }
             >
                 {tools.length === 0 ? (
                     <div className="px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">No tools synced yet</p>
+                        <p className="text-[13px] font-medium text-zinc-900">No tools synced yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
                             Click <strong>Sync tools</strong> to discover tools from this upstream MCP server.
                         </p>
                     </div>
+                ) : filteredTools.length === 0 ? (
+                    <div className="px-6 py-8 text-center text-[13px] text-zinc-500">
+                        No tools match "{toolSearch}".
+                    </div>
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
-                        {tools.map((tool) => (
-                            <div
-                                key={tool.id}
-                                className={`flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 ${
-                                    tool.is_removed_upstream ? 'opacity-55' : ''
-                                }`}
-                            >
-                                <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <span className="font-mono text-[13px] font-medium text-zinc-950">
-                                            {tool.exposed_name}
-                                        </span>
-                                        <span className="font-mono text-[11px] text-zinc-400">
-                                            ({tool.upstream_name})
-                                        </span>
-                                        {tool.read_only_hint && <Badge tone="neutral">read-only hint</Badge>}
-                                        {tool.is_removed_upstream && <Badge tone="red">Removed upstream</Badge>}
+                        {filteredTools.map((tool) => {
+                            const showUpstreamName = tool.exposed_name !== `${server.slug}__${tool.upstream_name}`;
+                            return (
+                                <div
+                                    key={tool.id}
+                                    className={`flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 ${
+                                        tool.is_removed_upstream ? 'opacity-55' : ''
+                                    }`}
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-mono text-[13px] font-medium text-zinc-950">
+                                                {tool.exposed_name}
+                                            </span>
+                                            {showUpstreamName && (
+                                                <span className="font-mono text-xs text-zinc-500">
+                                                    ({tool.upstream_name})
+                                                </span>
+                                            )}
+                                            {tool.read_only_hint && <Badge tone="neutral">Read-only</Badge>}
+                                            {tool.is_removed_upstream && <Badge tone="red">Removed upstream</Badge>}
+                                        </div>
+                                        {tool.description && (
+                                            <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">
+                                                {tool.description}
+                                            </p>
+                                        )}
                                     </div>
-                                    {tool.description && (
-                                        <p className="mt-0.5 line-clamp-2 text-xs text-zinc-500">{tool.description}</p>
-                                    )}
-                                </div>
 
-                                <div className="flex items-center gap-2.5">
-                                    {!tool.is_removed_upstream && (
-                                        <Button
-                                            size="sm"
-                                            onClick={() =>
-                                                setTestingTool({
-                                                    targetKind: 'mcp_tool',
-                                                    targetId: tool.id,
-                                                    name: tool.exposed_name,
-                                                    description: tool.description,
-                                                    inputSchema: tool.input_schema,
-                                                })
-                                            }
-                                        >
-                                            <Play className="size-3" />
-                                            Test
-                                        </Button>
-                                    )}
-                                    <ToggleSwitch
-                                        checked={tool.is_enabled}
-                                        onChange={(next) => toggleTool(tool, next)}
-                                        disabled={tool.is_removed_upstream}
-                                        label={`Toggle ${tool.exposed_name}`}
-                                    />
+                                    <div className="flex items-center gap-2.5">
+                                        {!tool.is_removed_upstream && (
+                                            <Button
+                                                size="sm"
+                                                variant="ghost"
+                                                onClick={() =>
+                                                    setTestingTool({
+                                                        targetKind: 'mcp_tool',
+                                                        targetId: tool.id,
+                                                        name: tool.exposed_name,
+                                                        description: tool.description,
+                                                        inputSchema: tool.input_schema,
+                                                        readOnlyHint: tool.read_only_hint,
+                                                    })
+                                                }
+                                            >
+                                                <Play className="size-3" />
+                                                Test
+                                            </Button>
+                                        )}
+                                        <ToggleSwitch
+                                            checked={tool.is_enabled}
+                                            onChange={(next) => toggleTool(tool, next)}
+                                            disabled={tool.is_removed_upstream}
+                                            label={`Toggle ${tool.exposed_name}`}
+                                        />
+                                    </div>
                                 </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 )}
             </Card>
+
+            <DangerZone
+                description={`Deleting "${server.name}" removes all ${tools.length} synced tools and unassigns it from every machine and project.`}
+                buttonLabel="Delete server"
+                onAction={() => setConfirmDelete(true)}
+            />
+
+            <ConfirmDialog
+                open={confirmDelete}
+                title={`Delete "${server.name}"?`}
+                description="All synced tools, per-tool overrides, and machine/project assignments for this MCP server will be permanently deleted."
+                confirmLabel="Delete server"
+                onConfirm={() => {
+                    router.delete(`/mcp-servers/${server.id}`, {
+                        onFinish: () => setConfirmDelete(false),
+                    });
+                }}
+                onCancel={() => setConfirmDelete(false)}
+            />
 
             <ToolTesterDrawer tool={testingTool} onClose={() => setTestingTool(null)} />
         </AppLayout>

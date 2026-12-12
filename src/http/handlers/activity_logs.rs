@@ -16,6 +16,7 @@ pub struct ActivityFilterQuery {
     pub server: Option<String>,
     pub tool: Option<String>,
     pub days: Option<u32>,
+    pub limit: Option<u64>,
 }
 
 pub async fn index(
@@ -50,12 +51,19 @@ pub async fn index(
         query = query.filter(ActivityLog::created_at.ge(cutoff));
     }
 
-    let raw_logs = query
+    let limit = filter.limit.unwrap_or(100).clamp(25, 500);
+
+    let mut raw_logs = query
         .order_by(ActivityLog::created_at.desc())
         .order_by(ActivityLog::id.desc())
-        .limit(100)
+        .limit(limit + 1)
         .get()
         .await?;
+
+    let has_more = raw_logs.len() as u64 > limit;
+    if has_more {
+        raw_logs.truncate(limit as usize);
+    }
 
     // Omit large JSON payload blobs from the index response; full details load on Activity/Show.
     let logs: Vec<serde_json::Value> = raw_logs
@@ -104,6 +112,8 @@ pub async fn index(
             machines,
             projects,
             servers,
+            "limit" => limit,
+            "has_more" => has_more,
             "filters" => json!({
                 "source": filter.source,
                 "status": filter.status,

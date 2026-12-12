@@ -69,7 +69,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                 className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
                             >
                                 <div className="flex min-w-0 items-center gap-3">
-                                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#f7f7f8] text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-canvas text-zinc-700 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
                                         <FolderKanban className="size-4" />
                                     </span>
                                     <div className="min-w-0">
@@ -80,7 +80,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
                                             >
                                                 {project.name}
                                             </Link>
-                                            <code className="rounded bg-[#f7f7f8] px-1.5 py-0.5 font-mono text-xs text-zinc-600">
+                                            <code className="rounded bg-canvas px-1.5 py-0.5 font-mono text-xs text-zinc-600">
                                                 {project.project_key}
                                             </code>
                                             <Badge tone={project.auto_discovered ? 'blue' : 'neutral'}>
@@ -95,7 +95,7 @@ export default function ProjectsIndex({ projects }: { projects: Project[] }) {
 
                                 <Link
                                     href={`/projects/${project.id}`}
-                                    className="rounded-lg bg-[#f7f7f8] px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-200/70"
+                                    className="rounded-lg bg-canvas px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-200/70"
                                 >
                                     Configure
                                 </Link>

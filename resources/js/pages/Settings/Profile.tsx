@@ -1,6 +1,7 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
+import { useState } from 'react';
+import { Button, Card, ConfirmDialog, Field, Input, PageHeader } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import { Button, Card, FieldError, Input } from '../../components/ui';
 import type { SsoProviderOption, UserIdentity } from '../../types';
 
 interface Props {
@@ -14,49 +15,32 @@ interface Props {
 }
 
 export default function ProfileSettings({ profile, identities, sso_providers }: Props) {
+    const [unlinkingIdentity, setUnlinkingIdentity] = useState<UserIdentity | null>(null);
+
     return (
         <AppLayout>
             <Head title="Account settings" />
 
-            <header>
-                <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Account settings</h1>
-                <p className="mt-0.5 text-[13px] text-zinc-500">
-                    Manage your profile, password, and linked web SSO identities.
-                </p>
-            </header>
+            <PageHeader
+                title="Account settings"
+                subtitle="Manage your profile, password, and linked web SSO identities."
+            />
 
             <Card title="Profile">
                 <Form action="/settings/profile" method="patch" className="flex max-w-md flex-col gap-4 px-5 pb-5">
                     {({ errors, processing }) => (
                         <>
-                            <div>
-                                <label htmlFor="name" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                    Name
-                                </label>
-                                <Input id="name" name="name" defaultValue={profile.name} required />
-                                <FieldError message={errors.name} />
-                            </div>
+                            <Field label="Name" error={errors.name} required>
+                                <Input name="name" defaultValue={profile.name} required />
+                            </Field>
 
-                            <div>
-                                <label htmlFor="email" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                    Email
-                                </label>
-                                <Input
-                                    id="email"
-                                    type="email"
-                                    value={profile.email}
-                                    readOnly
-                                    disabled
-                                    className="bg-zinc-50 text-zinc-500"
-                                />
-                                <p className="mt-1 text-xs text-zinc-400">
-                                    Email addresses are managed by your identity provider.
-                                </p>
-                            </div>
+                            <Field label="Email" hint="Email addresses are managed by your identity provider.">
+                                <Input type="email" value={profile.email} readOnly disabled />
+                            </Field>
 
                             <div>
                                 <Button type="submit" variant="primary" disabled={processing}>
-                                    Save profile
+                                    {processing ? 'Saving…' : 'Save profile'}
                                 </Button>
                             </div>
                         </>
@@ -77,60 +61,32 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                     {({ errors, processing }) => (
                         <>
                             {profile.has_password && (
-                                <div>
-                                    <label
-                                        htmlFor="current_password"
-                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Current password
-                                    </label>
+                                <Field label="Current password" error={errors.current_password} required>
                                     <Input
-                                        id="current_password"
                                         name="current_password"
                                         type="password"
                                         autoComplete="current-password"
                                         required
                                     />
-                                    <FieldError message={errors.current_password} />
-                                </div>
+                                </Field>
                             )}
 
-                            <div>
-                                <label
-                                    htmlFor="password"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    New password
-                                </label>
-                                <Input
-                                    id="password"
-                                    name="password"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    required
-                                />
-                                <FieldError message={errors.password} />
-                            </div>
+                            <Field label="New password" error={errors.password} required>
+                                <Input name="password" type="password" autoComplete="new-password" required />
+                            </Field>
 
-                            <div>
-                                <label
-                                    htmlFor="password_confirmation"
-                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
-                                >
-                                    Confirm new password
-                                </label>
+                            <Field label="Confirm new password" required>
                                 <Input
-                                    id="password_confirmation"
                                     name="password_confirmation"
                                     type="password"
                                     autoComplete="new-password"
                                     required
                                 />
-                            </div>
+                            </Field>
 
                             <div>
                                 <Button type="submit" variant="primary" disabled={processing}>
-                                    Update password
+                                    {processing ? 'Updating…' : 'Update password'}
                                 </Button>
                             </div>
                         </>
@@ -157,12 +113,8 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                                     </div>
                                     <Button
                                         size="sm"
-                                        variant="danger"
-                                        onClick={() =>
-                                            router.delete(`/settings/identities/${identity.id}`, {
-                                                preserveScroll: true,
-                                            })
-                                        }
+                                        variant="ghost-danger"
+                                        onClick={() => setUnlinkingIdentity(identity)}
                                     >
                                         Unlink
                                     </Button>
@@ -186,6 +138,21 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                     )}
                 </div>
             </Card>
+
+            <ConfirmDialog
+                open={unlinkingIdentity !== null}
+                title={`Unlink ${unlinkingIdentity?.provider ?? 'SSO'}?`}
+                description="You will no longer be able to sign in with this identity provider unless you re-link it later."
+                confirmLabel="Unlink account"
+                onConfirm={() => {
+                    if (!unlinkingIdentity) return;
+                    router.delete(`/settings/identities/${unlinkingIdentity.id}`, {
+                        preserveScroll: true,
+                        onFinish: () => setUnlinkingIdentity(null),
+                    });
+                }}
+                onCancel={() => setUnlinkingIdentity(null)}
+            />
         </AppLayout>
     );
 }
