@@ -1,6 +1,7 @@
 import { Form, Head, router } from '@inertiajs/react';
 import { ExternalLink, Play, RefreshCw, Search, Settings2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { LocalServerFields, formatLocalCommand, isLocalServer } from '../../components/LocalServerFields';
 import ToolTesterDrawer, { type TestableTool } from '../../components/ToolTesterDrawer';
 import {
     Badge,
@@ -86,6 +87,7 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
         router.post(`/mcp-servers/${server.id}/sync`, {}, { preserveScroll: true });
     };
 
+    const isLocal = isLocalServer(server);
     const activeTools = tools.filter((t) => !t.is_removed_upstream);
     const removedTools = tools.filter((t) => t.is_removed_upstream);
     const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
@@ -110,9 +112,10 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 backHref="/mcp-servers"
                 backLabel="MCP Servers"
                 title={server.name}
-                subtitle={server.endpoint_url}
+                subtitle={isLocal ? formatLocalCommand(server.local_config) : server.endpoint_url}
                 badges={
                     <>
+                        {isLocal && <Badge tone="blue">Local</Badge>}
                         {!server.is_enabled && <Badge tone="red">Disabled</Badge>}
                         <Badge tone={syncInfo.tone}>{syncInfo.label}</Badge>
                         {server.detected_protocol_version && (
@@ -133,10 +136,12 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                     : 'Connect OAuth'}
                             </Button>
                         )}
-                        <Button onClick={syncNow}>
-                            <RefreshCw className="size-3.5" />
-                            Sync tools
-                        </Button>
+                        {!isLocal && (
+                            <Button onClick={syncNow}>
+                                <RefreshCw className="size-3.5" />
+                                Sync tools
+                            </Button>
+                        )}
                         <Button onClick={() => setShowConfig((v) => !v)}>
                             <Settings2 className="size-3.5" />
                             {showConfig ? 'Hide settings' : 'Settings'}
@@ -164,9 +169,9 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-500">Authentication</div>
+                    <div className="text-xs text-zinc-500">{isLocal ? 'Runs on' : 'Authentication'}</div>
                     <div className="mt-1 flex items-center gap-2 text-sm font-medium text-zinc-950">
-                        <span>{formatAuthMode(server.auth_mode)}</span>
+                        <span>{isLocal ? 'Assigned machines, via bridge' : formatAuthMode(server.auth_mode)}</span>
                         {attached_credential?.oauth_status && (
                             <Badge tone={attached_credential.oauth_status === 'connected' ? 'green' : 'amber'}>
                                 {attached_credential.oauth_status}
@@ -174,7 +179,11 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                         )}
                     </div>
                     {attached_credential && (
-                        <div className="mt-0.5 text-xs text-zinc-500">{attached_credential.name}</div>
+                        <div className="mt-0.5 text-xs text-zinc-500">
+                            {isLocal && server.local_config?.secret_env
+                                ? `${attached_credential.name} → ${server.local_config.secret_env}`
+                                : attached_credential.name}
+                        </div>
                     )}
                 </div>
 
@@ -199,7 +208,63 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 </div>
             </div>
 
-            {showConfig && (
+            {showConfig && isLocal && (
+                <Card
+                    title="Local server settings"
+                    description="Changes apply the next time an agent lists tools through the bridge."
+                >
+                    <Form
+                        action={`/local-mcp-servers/${server.id}`}
+                        method="patch"
+                        onSuccess={() => setShowConfig(false)}
+                        className="grid gap-4 px-5 pb-5 sm:grid-cols-2"
+                    >
+                        {({ errors, processing }) => (
+                            <>
+                                <Field label="Display name" error={errors.name} required>
+                                    <Input name="name" defaultValue={server.name} required />
+                                </Field>
+
+                                <Field label="Timeout (ms)" error={errors.timeout_ms}>
+                                    <Input
+                                        name="timeout_ms"
+                                        type="number"
+                                        min={1000}
+                                        max={60000}
+                                        defaultValue={server.timeout_ms ?? 30000}
+                                    />
+                                </Field>
+
+                                <LocalServerFields
+                                    config={server.local_config}
+                                    credentialId={server.credential_id}
+                                    credentials={credentials}
+                                    errors={errors}
+                                />
+
+                                <Field label="Newly synced tools default" error={errors.default_new_tools_mode}>
+                                    <Select
+                                        name="default_new_tools_mode"
+                                        defaultValue={server.default_new_tools_mode ?? 'enable_all'}
+                                    >
+                                        <option value="enable_all">Enable all</option>
+                                        <option value="read_only_hint_only">Read-only hinted only</option>
+                                        <option value="disable_all">Disable all</option>
+                                    </Select>
+                                </Field>
+
+                                <div className="sm:col-span-2">
+                                    <Button type="submit" variant="primary" disabled={processing}>
+                                        {processing ? 'Saving…' : 'Save changes'}
+                                    </Button>
+                                </div>
+                            </>
+                        )}
+                    </Form>
+                </Card>
+            )}
+
+            {showConfig && !isLocal && (
                 <Card title="Server settings">
                     <Form
                         action={`/mcp-servers/${server.id}`}
@@ -367,7 +432,11 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
 
             <Card
                 title={`Tools (${activeTools.length})`}
-                description="Toggle server-level default availability or test any tool interactively."
+                description={
+                    isLocal
+                        ? 'Toggle server-level default availability. Local tools run on your machine, so they cannot be tested from here.'
+                        : 'Toggle server-level default availability or test any tool interactively.'
+                }
                 action={
                     tools.length > 4 ? (
                         <div className="relative w-52">
@@ -390,7 +459,17 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                     <div className="px-6 py-12 text-center">
                         <p className="text-[13px] font-medium text-zinc-900">No tools synced yet</p>
                         <p className="mt-1 text-[13px] text-zinc-500">
-                            Click <strong>Sync tools</strong> to discover tools from this upstream MCP server.
+                            {isLocal ? (
+                                <>
+                                    Assign this server to a machine and connect an agent there through{' '}
+                                    <code className="font-mono text-xs">mcp-manager bridge</code>. The bridge starts the
+                                    command and reports its tools.
+                                </>
+                            ) : (
+                                <>
+                                    Click <strong>Sync tools</strong> to discover tools from this upstream MCP server.
+                                </>
+                            )}
                         </p>
                     </div>
                 ) : filteredTools.length === 0 ? (
@@ -429,7 +508,7 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                                     </div>
 
                                     <div className="flex items-center gap-2.5">
-                                        {!tool.is_removed_upstream && (
+                                        {!tool.is_removed_upstream && !isLocal && (
                                             <Button
                                                 size="sm"
                                                 variant="ghost"

@@ -122,6 +122,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "name": server.name,
                 "slug": server.slug,
                 "endpoint_url": server.endpoint_url,
+                "transport_mode": server.transport_mode,
+                "local_config": server.local_config,
                 "detected_protocol_version": server.detected_protocol_version,
                 "auth_mode": server.auth_mode,
                 "is_enabled": server.is_enabled,
@@ -352,6 +354,10 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     user.authorize(McpServerPolicy::update, &mcp_server).await?;
 
+    if mcp_server.is_local() {
+        return update_local_enabled(mcp_server, input.is_enabled).await;
+    }
+
     let allow_private = laravel::config()
         .section::<PlatformConfig>()
         .allow_private_upstream_urls;
@@ -557,6 +563,16 @@ pub async fn update(
 
     upstream_mcp::session_pool().evict_server(server_id).await;
     inertia::flash("toast", "MCP server updated.")?;
+    Ok(Redirect::back())
+}
+
+/// Local servers share this route only for the kill switch; their launch settings have their own handler.
+async fn update_local_enabled(mut mcp_server: McpServer, is_enabled: Option<bool>) -> laravel::Result<Redirect> {
+    if let Some(is_enabled) = is_enabled {
+        update!(mcp_server { is_enabled: is_enabled }).await?;
+        inertia::flash("toast", "MCP server updated.")?;
+    }
+
     Ok(Redirect::back())
 }
 

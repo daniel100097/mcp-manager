@@ -26,6 +26,10 @@ use crate::services::staged_uploads;
 use crate::services::upstream_mcp::{self, UpstreamMcpError};
 
 pub const CREATE_UPLOAD_TOOL_NAME: &str = "mcp_manager__create_upload";
+/// Sent by `mcp-manager bridge`, the only client able to run tools of local servers.
+pub const BRIDGE_HEADER: &str = "x-mcp-bridge";
+/// `tools/list` metadata telling the bridge which local server runs a tool.
+pub const LOCAL_TOOL_META_KEY: &str = "io.mcp-manager/local";
 const MAX_GATEWAY_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -44,6 +48,7 @@ pub struct GatewayContext {
     pub client_ip: Option<String>,
     pub gateway_paused: bool,
     pub machine_is_enabled: bool,
+    pub via_bridge: bool,
 }
 
 impl GatewayContext {
@@ -56,7 +61,7 @@ impl GatewayContext {
         }
     }
 
-    fn kill_switch_reason(&self) -> Option<&'static str> {
+    pub fn kill_switch_reason(&self) -> Option<&'static str> {
         if self.gateway_paused {
             Some("Gateway is currently paused by the account owner.")
         } else if !self.machine_is_enabled {
@@ -69,7 +74,7 @@ impl GatewayContext {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_activity(
+    pub fn build_activity(
         &self,
         mcp_method: &'static str,
         target_kind: Option<&'static str>,
@@ -109,7 +114,7 @@ impl GatewayContext {
     }
 }
 
-fn is_valid_exposed_tool_name(name: &str) -> bool {
+pub fn is_valid_exposed_tool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name
@@ -200,12 +205,27 @@ impl ServerHandler for GatewayServerHandler {
                     let mut has_upload_tool = false;
                     let mut parsed_tools = Vec::with_capacity(effective.len() + 1);
                     for item in effective {
+                        if item.is_local && !gw.via_bridge {
+                            continue;
+                        }
                         if !item.upload_fields.is_empty() {
                             has_upload_tool = true;
                         }
                         let mut raw = item.raw_definition;
                         if let Some(obj) = raw.as_object_mut() {
                             obj.insert("name".to_owned(), Value::String(item.exposed_name.clone()));
+                            if item.is_local {
+                                let meta = obj.entry("_meta").or_insert_with(|| json!({}));
+                                if let Some(meta) = meta.as_object_mut() {
+                                    meta.insert(
+                                        LOCAL_TOOL_META_KEY.to_owned(),
+                                        json!({
+                                            "server_id": item.mcp_server_id,
+                                            "upstream_name": item.upstream_name,
+                                        }),
+                                    );
+                                }
+                            }
                         }
                         if let Ok(parsed) = serde_json::from_value::<Tool>(raw) {
                             parsed_tools.push(parsed);
@@ -341,6 +361,27 @@ impl ServerHandler for GatewayServerHandler {
                 };
 
                 match resolved {
+                    ResolvedToolCall::Upstream { server, .. } if server.is_local() => {
+                        let reason = format!(
+                            "`{raw_name}` runs on the developer machine. Connect this agent through `mcp-manager bridge` to use it."
+                        );
+                        audit::record_activity_logged(gw.build_activity(
+                            "tools/call",
+                            Some(TARGET_KIND_MCP_SERVER),
+                            Some(server.id),
+                            Some(server.slug),
+                            None,
+                            Some(safe_logged_name),
+                            ACTIVITY_STATUS_DENIED,
+                            req_summary,
+                            Some(json!({ "error": reason })),
+                            None,
+                            started.elapsed().as_millis() as u64,
+                        ))
+                        .await;
+
+                        Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into())
+                    }
                     ResolvedToolCall::Upstream { server, tool } => {
                         let upstream_result = upstream_mcp::session_pool()
                             .call_tool(&server, &tool.upstream_name, raw_args)

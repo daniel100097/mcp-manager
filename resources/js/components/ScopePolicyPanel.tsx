@@ -335,7 +335,7 @@ export default function ScopePolicyPanel({
 
             <Card
                 title={`Effective tools preview (${effectiveTools.length})`}
-                description="Exact tools exposed by POST /mcp for the selected agent."
+                description="Exact tools exposed for the selected agent. Local tools are only offered through mcp-manager bridge."
                 action={
                     <Select
                         aria-label="Preview agent"
@@ -374,6 +374,7 @@ export default function ScopePolicyPanel({
                                             </span>
                                             <Badge tone="neutral">{tool.server_name}</Badge>
                                             <Badge tone="neutral">{tool.source_scope}</Badge>
+                                            {tool.is_local && <Badge tone="blue">Local</Badge>}
                                             {tool.upload_fields.length > 0 && <Badge tone="neutral">File upload</Badge>}
                                         </div>
                                         {tool.description && (
@@ -382,7 +383,7 @@ export default function ScopePolicyPanel({
                                             </p>
                                         )}
                                     </div>
-                                    {targetId !== null && (
+                                    {targetId !== null && !tool.is_local && (
                                         <Button
                                             size="sm"
                                             variant="ghost"

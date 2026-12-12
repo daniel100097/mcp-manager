@@ -1,5 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { Plug, Plus, RefreshCw } from 'lucide-react';
+import { formatLocalCommand, isLocalServer } from '../../components/LocalServerFields';
 import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { McpServer } from '../../types';
@@ -32,7 +33,8 @@ export default function McpServersIndex({ servers }: Props) {
                 <div>
                     <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">MCP Servers</h1>
                     <p className="mt-0.5 text-[13px] text-zinc-500">
-                        Connect upstream remote MCP servers over Streamable HTTP and control their tools.
+                        Connect remote MCP servers over Streamable HTTP, or local stdio servers through the bridge, and
+                        control their tools.
                     </p>
                 </div>
 
@@ -73,6 +75,7 @@ export default function McpServersIndex({ servers }: Props) {
                                             {server.name}
                                         </Link>
                                         <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
+                                        {isLocalServer(server) && <Badge tone="blue">Local</Badge>}
                                         <Badge tone={syncBadgeTone(server.sync_status)}>
                                             {server.sync_status.replace('_', ' ')}
                                         </Badge>
@@ -82,11 +85,17 @@ export default function McpServersIndex({ servers }: Props) {
                                     </div>
 
                                     <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
-                                        <span className="truncate font-mono">{server.endpoint_url}</span>
+                                        <span className="truncate font-mono">
+                                            {isLocalServer(server)
+                                                ? formatLocalCommand(server.local_config)
+                                                : server.endpoint_url}
+                                        </span>
                                         <span>
                                             {server.enabled_tool_count ?? 0}/{server.tool_count ?? 0} tools enabled
                                         </span>
-                                        <span>Auth: {server.auth_mode.replace('_', ' ')}</span>
+                                        {!isLocalServer(server) && (
+                                            <span>Auth: {server.auth_mode.replace('_', ' ')}</span>
+                                        )}
                                         <span>Synced {formatRelativeTime(server.last_synced_at)}</span>
                                     </div>
 
@@ -96,10 +105,12 @@ export default function McpServersIndex({ servers }: Props) {
                                 </div>
 
                                 <div className="flex items-center gap-2.5">
-                                    <Button size="sm" onClick={() => syncServer(server)}>
-                                        <RefreshCw className="size-3.5" />
-                                        Sync
-                                    </Button>
+                                    {!isLocalServer(server) && (
+                                        <Button size="sm" onClick={() => syncServer(server)}>
+                                            <RefreshCw className="size-3.5" />
+                                            Sync
+                                        </Button>
+                                    )}
                                     <ToggleSwitch
                                         checked={server.is_enabled}
                                         onChange={(next) => toggleServer(server, next)}

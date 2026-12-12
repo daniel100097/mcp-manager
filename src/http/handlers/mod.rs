@@ -1,9 +1,11 @@
 pub mod activity_logs;
 pub mod auth;
+pub mod bridge;
 pub mod credentials;
 pub mod custom_tools;
 pub mod dashboard;
 pub mod gateway_pauses;
+pub mod local_mcp_servers;
 pub mod machine_connections;
 pub mod machine_token_secrets;
 pub mod machine_tokens;

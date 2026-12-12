@@ -8,7 +8,9 @@ pub async fn store(Authenticated(user): Authenticated<User>, mcp_server: McpServ
     user.authorize(McpServerPolicy::update, &mcp_server).await?;
 
     let outcome = sync_tools(mcp_server.id).await?;
-    if outcome.status == SYNC_STATUS_OK {
+    if mcp_server.is_local() {
+        inertia::flash("toast", outcome.error.unwrap_or_default())?;
+    } else if outcome.status == SYNC_STATUS_OK {
         inertia::flash(
             "toast",
             format!("Synced {} tool(s) from {}.", outcome.tool_count, mcp_server.name),

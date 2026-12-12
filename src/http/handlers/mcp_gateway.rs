@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::config::services::PlatformConfig;
 use crate::models::{Machine, MachineToken, Project, User, hash_token, normalize_agent_slug, normalize_project_key};
 use crate::services::audit;
-use crate::services::gateway::{self, GatewayContext};
+use crate::services::gateway::{self, BRIDGE_HEADER, GatewayContext};
 
 const MAX_AUTO_DISCOVERED_PROJECTS_PER_USER: u64 = 500;
 const MCP_GATEWAY_RATE_LIMIT_PER_MIN: usize = 120;
@@ -63,51 +63,13 @@ pub async fn method_not_allowed() -> Response {
 }
 
 pub async fn handle(request: Request) -> laravel::Result<Response> {
-    let client_ip = Some(request.ip().to_string());
-
-    let Some(token_plaintext) = extract_bearer_token(&request) else {
-        return Ok(unauthorized_response("Missing or malformed Bearer machine token."));
+    let (token, user, machine) = match authenticate_machine_token(&request).await? {
+        Ok(authenticated) => authenticated,
+        Err(response) => return Ok(response),
     };
-
-    if !token_plaintext.starts_with("mcpm_mt_") {
-        return Ok(unauthorized_response("Invalid machine token format."));
+    if let Err(response) = check_token_rate_limit(&token) {
+        return Ok(response);
     }
-
-    let token_hash = hash_token(token_plaintext);
-    let Some(token) = MachineToken::first_where(MachineToken::token_hash.eq(&token_hash)).await? else {
-        return Ok(unauthorized_response("Invalid machine token."));
-    };
-
-    let now: laravel::time::Timestamp = laravel::now().into();
-    if token.revoked_at.is_some() {
-        return Ok(unauthorized_response("This machine token has been revoked."));
-    }
-    if let Some(expires_at) = &token.expires_at
-        && expires_at <= &now
-    {
-        return Ok(unauthorized_response("This machine token has expired."));
-    }
-
-    // Per-token in-memory rate limit (120 req/min) with Retry-After header.
-    let rate_key = format!("token:{}", token.id);
-    if let Err(retry_after) =
-        gateway_limiter().check(&rate_key, MCP_GATEWAY_RATE_LIMIT_PER_MIN, Duration::from_secs(60))
-    {
-        return Ok(Response::new((
-            StatusCode::TOO_MANY_REQUESTS,
-            [(RETRY_AFTER, retry_after.to_string())],
-            Json(json!({ "error": "Rate limit exceeded for this machine token." })),
-        )));
-    }
-
-    // Uncached per-request lookup of User (gateway_paused) & Machine (is_enabled) per SPEC §7.1.
-    let Some(user) = User::find(token.user_id).await? else {
-        return Ok(unauthorized_response("Token owner no longer exists."));
-    };
-    let Some(machine) = Machine::first_where(Machine::id.eq(token.machine_id) & Machine::user_id.eq(user.id)).await?
-    else {
-        return Ok(unauthorized_response("Token machine no longer exists."));
-    };
 
     // M1: Strictly enforce MCP_REQUIRE_2026 (including rejecting missing headers!).
     if laravel::config().section::<PlatformConfig>().mcp_require_2026 {
@@ -121,6 +83,92 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
             )));
         }
     }
+
+    let gw_ctx = build_gateway_context(&request, token, user, machine).await?;
+
+    let mut http_req = request.into_http();
+    http_req.extensions_mut().insert(gw_ctx);
+
+    let laravel_ctx = LaravelContext::current().expect("Laravel context must be active");
+    let service = gateway::build_request_gateway_service(laravel_ctx);
+    let http_resp = service.handle(http_req).await;
+
+    let converted = http_resp.map(AxumBody::new);
+    Ok(Response::from_http(converted))
+}
+
+/// Resolves the machine, project and agent that a machine-token request acts as.
+pub async fn resolve_gateway_context(request: &Request) -> laravel::Result<Result<GatewayContext, Response>> {
+    let (token, user, machine) = match authenticate_machine_token(request).await? {
+        Ok(authenticated) => authenticated,
+        Err(response) => return Ok(Err(response)),
+    };
+    if let Err(response) = check_token_rate_limit(&token) {
+        return Ok(Err(response));
+    }
+
+    Ok(Ok(build_gateway_context(request, token, user, machine).await?))
+}
+
+pub async fn authenticate_machine_token(
+    request: &Request,
+) -> laravel::Result<Result<(MachineToken, User, Machine), Response>> {
+    let Some(token_plaintext) = extract_bearer_token(request) else {
+        return Ok(Err(unauthorized_response("Missing or malformed Bearer machine token.")));
+    };
+
+    if !token_plaintext.starts_with("mcpm_mt_") {
+        return Ok(Err(unauthorized_response("Invalid machine token format.")));
+    }
+
+    let token_hash = hash_token(token_plaintext);
+    let Some(token) = MachineToken::first_where(MachineToken::token_hash.eq(&token_hash)).await? else {
+        return Ok(Err(unauthorized_response("Invalid machine token.")));
+    };
+
+    let now: laravel::time::Timestamp = laravel::now().into();
+    if token.revoked_at.is_some() {
+        return Ok(Err(unauthorized_response("This machine token has been revoked.")));
+    }
+    if let Some(expires_at) = &token.expires_at
+        && expires_at <= &now
+    {
+        return Ok(Err(unauthorized_response("This machine token has expired.")));
+    }
+
+    // Uncached per-request lookup of User (gateway_paused) & Machine (is_enabled) per SPEC §7.1.
+    let Some(user) = User::find(token.user_id).await? else {
+        return Ok(Err(unauthorized_response("Token owner no longer exists.")));
+    };
+    let Some(machine) = Machine::first_where(Machine::id.eq(token.machine_id) & Machine::user_id.eq(user.id)).await?
+    else {
+        return Ok(Err(unauthorized_response("Token machine no longer exists.")));
+    };
+
+    Ok(Ok((token, user, machine)))
+}
+
+/// Per-token in-memory rate limit (120 req/min) with Retry-After header.
+fn check_token_rate_limit(token: &MachineToken) -> Result<(), Response> {
+    let rate_key = format!("token:{}", token.id);
+    gateway_limiter()
+        .check(&rate_key, MCP_GATEWAY_RATE_LIMIT_PER_MIN, Duration::from_secs(60))
+        .map_err(|retry_after| {
+            Response::new((
+                StatusCode::TOO_MANY_REQUESTS,
+                [(RETRY_AFTER, retry_after.to_string())],
+                Json(json!({ "error": "Rate limit exceeded for this machine token." })),
+            ))
+        })
+}
+
+async fn build_gateway_context(
+    request: &Request,
+    token: MachineToken,
+    user: User,
+    machine: Machine,
+) -> laravel::Result<GatewayContext> {
+    let client_ip = Some(request.ip().to_string());
 
     // Resolve agent identity without consuming body (SPEC §5.2).
     let raw_query = request.uri().query().unwrap_or("");
@@ -187,7 +235,7 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
 
     audit::last_seen_buffer().record(token.id, machine.id, project_id, client_ip.clone());
 
-    let gw_ctx = GatewayContext {
+    Ok(GatewayContext {
         user_id: user.id,
         machine_id: machine.id,
         machine_name: machine.name,
@@ -202,17 +250,8 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         client_ip,
         gateway_paused: user.gateway_paused,
         machine_is_enabled: machine.is_enabled,
-    };
-
-    let mut http_req = request.into_http();
-    http_req.extensions_mut().insert(gw_ctx);
-
-    let laravel_ctx = LaravelContext::current().expect("Laravel context must be active");
-    let service = gateway::build_request_gateway_service(laravel_ctx);
-    let http_resp = service.handle(http_req).await;
-
-    let converted = http_resp.map(AxumBody::new);
-    Ok(Response::from_http(converted))
+        via_bridge: request.header(BRIDGE_HEADER).is_some(),
+    })
 }
 
 async fn resolve_or_auto_discover_project(

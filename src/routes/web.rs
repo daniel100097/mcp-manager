@@ -3,7 +3,7 @@ use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, machine_connections,
+    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, local_mcp_servers, machine_connections,
     machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers,
     mcp_tools, projects, settings, tool_execution_uploads, tool_executions, tool_overrides,
 };
@@ -63,6 +63,9 @@ pub fn routes(route: &mut Router) {
             .post("/mcp-servers/{mcp_server}/sync", mcp_server_syncs::store)
             .middleware(Timeout::after(90.seconds()));
         route.post("/mcp-servers/{mcp_server}/oauth/redirect", mcp_server_oauth::redirect);
+
+        route.post("/local-mcp-servers", local_mcp_servers::store);
+        route.patch("/local-mcp-servers/{mcp_server}", local_mcp_servers::update);
 
         route.patch("/mcp-tools/{mcp_tool}", mcp_tools::update);
 

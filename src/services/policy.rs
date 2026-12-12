@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::models::{CustomTool, McpAssignment, McpServer, McpTool, ToolOverride, extract_upload_fields};
+use crate::models::{
+    CustomTool, McpAssignment, McpServer, McpTool, TRANSPORT_LOCAL_STDIO, ToolOverride, extract_upload_fields,
+};
 
 #[derive(Debug, Clone)]
 pub struct PolicyInput {
@@ -28,6 +30,7 @@ pub struct EffectiveTool {
     pub input_schema: Value,
     pub upload_fields: Vec<String>,
     pub source_scope: String,
+    pub is_local: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +173,7 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
                 input_schema,
                 upload_fields: Vec::new(),
                 source_scope: (*scope_label).to_owned(),
+                is_local: server.is_local(),
             });
         }
     }
@@ -221,6 +225,7 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
             input_schema: tool.input_schema.clone(),
             upload_fields,
             source_scope: scope_label.to_owned(),
+            is_local: false,
         });
     }
 
@@ -296,31 +301,8 @@ pub async fn authorize_tool_call(
         return Ok(Err(PolicyDenial::ServerDisabled(server.slug)));
     }
 
-    let project_assignment = match input.project_id {
-        Some(project_id) => {
-            McpAssignment::first_where(
-                McpAssignment::user_id.eq(input.user_id)
-                    & McpAssignment::project_id.eq(project_id)
-                    & McpAssignment::mcp_server_id.eq(server.id),
-            )
-            .await?
-        }
-        None => None,
-    };
-
-    let machine_assignment = McpAssignment::first_where(
-        McpAssignment::user_id.eq(input.user_id)
-            & McpAssignment::machine_id.eq(input.machine_id)
-            & McpAssignment::mcp_server_id.eq(server.id),
-    )
-    .await?;
-
-    let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()) else {
-        return Ok(Err(PolicyDenial::NotAssigned(server.slug)));
-    };
-
-    if !active_assignment.allows_agent(&input.agent_slug) {
-        return Ok(Err(PolicyDenial::AgentFiltered(input.agent_slug.clone())));
+    if let Err(denial) = check_server_assignment(input, &server).await? {
+        return Ok(Err(denial));
     }
 
     let project_override = match input.project_id {
@@ -352,6 +334,62 @@ pub async fn authorize_tool_call(
         server: Box::new(server),
         tool: Box::new(tool),
     }))
+}
+
+/// Local servers the bridge on this machine should run for the current project and agent.
+pub async fn resolve_local_servers(input: &PolicyInput) -> laravel::Result<Vec<McpServer>> {
+    let servers = McpServer::query()
+        .filter(
+            McpServer::user_id.eq(input.user_id)
+                & McpServer::is_enabled.eq(true)
+                & McpServer::transport_mode.eq(TRANSPORT_LOCAL_STDIO),
+        )
+        .order_by(McpServer::slug.asc())
+        .get()
+        .await?;
+
+    let mut active = Vec::with_capacity(servers.len());
+    for server in servers {
+        if check_server_assignment(input, &server).await?.is_ok() {
+            active.push(server);
+        }
+    }
+
+    Ok(active)
+}
+
+pub async fn check_server_assignment(
+    input: &PolicyInput,
+    server: &McpServer,
+) -> laravel::Result<Result<(), PolicyDenial>> {
+    let project_assignment = match input.project_id {
+        Some(project_id) => {
+            McpAssignment::first_where(
+                McpAssignment::user_id.eq(input.user_id)
+                    & McpAssignment::project_id.eq(project_id)
+                    & McpAssignment::mcp_server_id.eq(server.id),
+            )
+            .await?
+        }
+        None => None,
+    };
+
+    let machine_assignment = McpAssignment::first_where(
+        McpAssignment::user_id.eq(input.user_id)
+            & McpAssignment::machine_id.eq(input.machine_id)
+            & McpAssignment::mcp_server_id.eq(server.id),
+    )
+    .await?;
+
+    let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()) else {
+        return Ok(Err(PolicyDenial::NotAssigned(server.slug.clone())));
+    };
+
+    if !active_assignment.allows_agent(&input.agent_slug) {
+        return Ok(Err(PolicyDenial::AgentFiltered(input.agent_slug.clone())));
+    }
+
+    Ok(Ok(()))
 }
 
 fn resolve_scope<'a>(

@@ -119,6 +119,14 @@ export interface AuthInjectionConfig {
     extra_headers?: Record<string, string>;
 }
 
+export interface LocalServerConfig {
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    cwd?: string | null;
+    secret_env?: string | null;
+}
+
 export interface McpServer {
     id: number;
     user_id?: number;
@@ -126,6 +134,7 @@ export interface McpServer {
     slug: string;
     endpoint_url: string;
     transport_mode?: string;
+    local_config?: LocalServerConfig | null;
     detected_protocol_version: string | null;
     auth_mode: string;
     credential_id?: number | null;
@@ -222,6 +231,7 @@ export interface EffectiveTool {
     input_schema: Record<string, unknown>;
     upload_fields: string[];
     source_scope: string;
+    is_local: boolean;
 }
 
 export interface ActivityLog {

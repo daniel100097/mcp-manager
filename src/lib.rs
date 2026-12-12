@@ -1,5 +1,6 @@
 pub mod actions;
 mod app;
+pub mod bridge;
 pub mod config;
 mod console;
 pub mod events;

@@ -35,7 +35,7 @@ pub struct NewActivityLog {
 }
 
 /// Durable single-statement INSERT into `activity_logs` with SQLite busy retries.
-pub async fn record_activity(entry: NewActivityLog) -> laravel::Result<()> {
+pub async fn record_activity(entry: NewActivityLog) -> laravel::Result<ActivityLog> {
     let request_summary = entry.request_summary.as_ref().map(redact_and_summarize_json);
     let response_summary = entry.response_summary.as_ref().map(redact_and_summarize_json);
     let console_output = entry.console_output.as_deref().map(truncate_console_output);
@@ -68,9 +68,7 @@ pub async fn record_activity(entry: NewActivityLog) -> laravel::Result<()> {
         client_ip: client_ip,
         created_at: laravel::now(),
     })
-    .await?;
-
-    Ok(())
+    .await
 }
 
 /// Records an activity log entry and reports any unexpected DB write failure via tracing.

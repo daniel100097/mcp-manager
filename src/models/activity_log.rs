@@ -8,6 +8,7 @@ use crate::models::User;
 pub const ACTIVITY_SOURCE_MCP_GATEWAY: &str = "mcp_gateway";
 pub const ACTIVITY_SOURCE_WEB_PLAYGROUND: &str = "web_playground";
 pub const ACTIVITY_SOURCE_STAGED_UPLOAD: &str = "staged_upload";
+pub const ACTIVITY_SOURCE_LOCAL_BRIDGE: &str = "local_bridge";
 
 pub const ACTIVITY_STATUS_OK: &str = "ok";
 pub const ACTIVITY_STATUS_DENIED: &str = "denied";

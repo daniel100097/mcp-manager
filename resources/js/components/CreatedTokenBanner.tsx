@@ -2,10 +2,10 @@ import { usePage } from '@inertiajs/react';
 import { Check, Copy, KeyRound } from 'lucide-react';
 import { useState } from 'react';
 import type { CreatedTokenFlash } from '../types';
-import { ConnectSnippets } from './ConnectSnippets';
+import { ConnectSnippets, type ConnectMode } from './ConnectSnippets';
 import { Button, Card } from './ui';
 
-export function CreatedTokenBanner({ mcpUrl }: { mcpUrl: string }) {
+export function CreatedTokenBanner({ mcpUrl, mode = 'remote' }: { mcpUrl: string; mode?: ConnectMode }) {
     const flash = usePage().flash as Record<string, unknown>;
     const created = flash?.created_token as CreatedTokenFlash | undefined;
     const [copied, setCopied] = useState(false);
@@ -60,6 +60,7 @@ export function CreatedTokenBanner({ mcpUrl }: { mcpUrl: string }) {
                     projectKey={created.bound_project_key}
                     plaintextToken={created.plaintext}
                     useEnvVar={!inlineMode}
+                    mode={mode}
                 />
             </div>
         </Card>

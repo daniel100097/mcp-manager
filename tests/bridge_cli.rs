@@ -1,0 +1,180 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use app::bridge::{Bridge, Options, Remote};
+use app::models::{
+    ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, AGENT_FILTER_ALL, ActivityLog,
+    AgentSlugList, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, HostAllowlist,
+    LocalServerConfig, Machine, MachineToken, McpAssignment, McpServer, McpTool, SYNC_STATUS_ERROR,
+    TRANSPORT_LOCAL_STDIO, User, generate_machine_token,
+};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use rmcp::model::CallToolRequestParams;
+use serde_json::json;
+
+const ECHO_SERVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/echo-mcp.sh");
+
+/// Serves the application on a loopback port so the bridge can reach it the way it does in production.
+async fn serve(app: &Application) -> String {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("free port");
+        listener.local_addr().expect("local address").port()
+    };
+    tokio::spawn(app.clone().serve(("127.0.0.1", port)));
+
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return format!("http://127.0.0.1:{port}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("application did not start listening");
+}
+
+async fn assign_local_server(user: &User, machine: &Machine, slug: &str, command: &str) -> laravel::Result<McpServer> {
+    let credential = create!(Credential {
+        user_id: user.id,
+        name: format!("{slug} greeting"),
+        slug: format!("{slug}-greeting"),
+        kind: CREDENTIAL_KIND_STATIC_SECRET,
+        allowed_hosts: HostAllowlist::default(),
+        secret_payload: CredentialPayload::static_secret("hello from the vault"),
+    })
+    .await?;
+
+    let server = create!(McpServer {
+        user_id: user.id,
+        name: "Echo",
+        slug: slug,
+        endpoint_url: "",
+        transport_mode: TRANSPORT_LOCAL_STDIO,
+        auth_injection_config: AuthInjectionConfig::default(),
+        credential_id: Some(credential.id),
+        local_config: Some(LocalServerConfig {
+            command: command.to_owned(),
+            secret_env: Some("ECHO_GREETING".to_owned()),
+            ..Default::default()
+        }),
+    })
+    .await?;
+
+    create!(McpAssignment {
+        user_id: user.id,
+        mcp_server_id: Some(server.id),
+        custom_tool_id: None::<u64>,
+        machine_id: Some(machine.id),
+        project_id: None::<u64>,
+        is_enabled: true,
+        agent_filter_mode: AGENT_FILTER_ALL,
+        agent_filter_list: AgentSlugList::default(),
+    })
+    .await?;
+
+    Ok(server)
+}
+
+fn text_of(result: &rmcp::model::CallToolResult) -> String {
+    json!(result.content)[0]["text"].as_str().unwrap_or_default().to_owned()
+}
+
+#[laravel::test]
+async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+    let generated = generate_machine_token();
+    create!(MachineToken {
+        user_id: user.id,
+        machine_id: machine.id,
+        name: "Bridge",
+        token_prefix: generated.prefix,
+        token_hash: generated.hash,
+    })
+    .await?;
+    assign_local_server(&user, &machine, "echo", ECHO_SERVER).await?;
+    let broken = assign_local_server(&user, &machine, "broken", "/nonexistent/mcp-server").await?;
+
+    let url = serve(&app).await;
+    let options = Options::parse(
+        ["--url", &url, "--token", &generated.plaintext, "--agent", "codex"].map(String::from),
+        |_| None,
+    )
+    .expect("valid options");
+    let bridge = Bridge::new(Arc::new(Remote::connect(&options).await.expect("gateway reachable")));
+
+    let tools = bridge.tools().await.expect("tools listed");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "echo__echo");
+    assert!(json!(tools[0]).get("_meta").is_none());
+
+    let broken = McpServer::find_or_fail(broken.id).await?;
+    assert_eq!(broken.sync_status, SYNC_STATUS_ERROR);
+    assert!(
+        broken
+            .last_sync_error
+            .unwrap_or_default()
+            .contains("/nonexistent/mcp-server")
+    );
+
+    let result = bridge
+        .call(CallToolRequestParams::new("echo__echo"))
+        .await
+        .expect("tool called");
+    assert_eq!(text_of(&result), "hello from the vault");
+
+    let mut recorded = None;
+    for _ in 0..100 {
+        recorded = ActivityLog::first_where(
+            ActivityLog::tool_name.eq("echo__echo") & ActivityLog::status.eq(ACTIVITY_STATUS_OK),
+        )
+        .await?;
+        if recorded.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let recorded = recorded.expect("call outcome reported to the remote");
+    assert_eq!(recorded.source, ACTIVITY_SOURCE_LOCAL_BRIDGE);
+    assert_eq!(recorded.agent_slug.as_deref(), Some("codex"));
+    assert_eq!(recorded.machine_id, Some(machine.id as i64));
+
+    let mut echo = McpTool::first_where(McpTool::exposed_name.eq("echo__echo"))
+        .await?
+        .expect("tool synced");
+    update!(echo { is_enabled: false }).await?;
+
+    let denied = bridge
+        .call(CallToolRequestParams::new("echo__echo"))
+        .await
+        .expect("denial is a tool result");
+    assert_eq!(denied.is_error, Some(true));
+    assert_eq!(text_of(&denied), "Tool `echo__echo` is disabled by policy.");
+    assert!(
+        ActivityLog::first_where(
+            ActivityLog::tool_name.eq("echo__echo") & ActivityLog::status.eq(ACTIVITY_STATUS_DENIED)
+        )
+        .await?
+        .is_some()
+    );
+
+    Ok(())
+}
+
+#[test]
+fn bridge_options_prefer_flags_over_environment_and_accept_the_mcp_endpoint_url() {
+    let env = |name: &str| match name {
+        "MCP_MANAGER_URL" => Some("https://mcp.example.com/mcp/".to_owned()),
+        "MCP_MANAGER_TOKEN" => Some("mcpm_mt_from_env".to_owned()),
+        "MCP_MANAGER_PROJECT" => Some("acme-api".to_owned()),
+        _ => None,
+    };
+
+    let options = Options::parse(["--token=mcpm_mt_flag", "--agent", "codex"].map(String::from), env).unwrap();
+    assert_eq!(options.url, "https://mcp.example.com");
+    assert_eq!(options.token, "mcpm_mt_flag");
+    assert_eq!(options.agent.as_deref(), Some("codex"));
+    assert_eq!(options.project.as_deref(), Some("acme-api"));
+
+    assert!(Options::parse(Vec::new(), |_| None).is_err());
+    assert!(Options::parse(["--url", "ftp://mcp.example.com"].map(String::from), env).is_err());
+}

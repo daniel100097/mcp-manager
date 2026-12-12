@@ -257,13 +257,14 @@ Represents an upstream remote MCP server added by a user.
 | `name` | `string(120)` | Display name, e.g. `"YouTrack"`, `"Linear"` |
 | `slug` | `string(24)` | Immutable after creation; `^[a-z][a-z0-9_]{0,23}$` (no `__`; `custom` and `mcp_manager` reserved after normalization); `UNIQUE(user_id, slug)` |
 | `endpoint_url` | `string(1024)` | Upstream HTTPS URL |
-| `transport_mode` | `string(32)` | `streamable_http` (default; reserved for future transports) |
+| `transport_mode` | `string(32)` | `streamable_http` (default) \| `local_stdio` (runs on developer machines through `mcp-manager bridge`, see §5.5) |
 | `detected_protocol_version` | `string(32) NULL` | e.g., `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` |
 | `auth_mode` | `string(32)` | `none` \| `bearer_token` \| `custom_header` \| `query_param` \| `oauth2` |
 | `credential_id` | `foreign_id NULL` | Composite FK `(credential_id, user_id) -> credentials(id, user_id)`; for `oauth2`, strictly 1:1 per server (audience-bound tokens are never shared across servers) |
 | `auth_injection_config` | `json` | Structured fields without trailing whitespace (safe under Laravel's global `TrimStrings` / `ConvertEmptyStringsToNull`): `{ "header_name": "X-API-Key", "scheme": "Bearer" \| null, "query_param": "api_key", "extra_headers": { ... } }` (when `scheme` is set, Rust joins with one space: `"{scheme} {secret}"`) |
 | `oauth_config` | `json NULL` | Discovery & client registration metadata (`authorization_endpoint`, `token_endpoint`, `registration_endpoint`, `client_id`, `scopes`, `resource`, `use_client_metadata_doc`) |
 | `oauth_client_secret` | `text NULL` | `Encrypted<String>` (`#[serde(skip)]`) for confidential DCR / pre-registered OAuth apps |
+| `local_config` | `json NULL` | Only for `local_stdio`: `{ "command": "npx", "args": ["-y", "@acme/notes-mcp"], "env": { "NAME": "value" }, "cwd": "/path" \| null, "secret_env": "NOTES_API_KEY" \| null }`. `secret_env` receives the static secret of `credential_id`. `endpoint_url` is empty and `auth_mode` is `none` for local servers. |
 | `is_enabled` | `boolean` | Global server kill-switch (default `true`) |
 | `default_new_tools_mode` | `string(24)` | Controls newly synced tools: `enable_all` (default) \| `read_only_hint_only` (UI convenience—note `readOnlyHint` is upstream-reported and untrusted) \| `disable_all` |
 | `sync_status` | `string(32)` | `pending` \| `ok` \| `auth_required` \| `error` |
@@ -386,7 +387,7 @@ Intentionally has **no foreign key constraints** (keeping indexed IDs + snapshot
 | --- | --- | --- |
 | `id` | `id` | |
 | `user_id` | `big_integer` | Indexed `(user_id, created_at, id)` |
-| `source` | `string(24)` | `mcp_gateway` \| `web_playground` \| `staged_upload` |
+| `source` | `string(24)` | `mcp_gateway` \| `web_playground` \| `staged_upload` \| `local_bridge` |
 | `machine_id` | `big_integer NULL` | |
 | `machine_name` | `string(120) NULL` | Snapshot at call time |
 | `machine_token_id` | `big_integer NULL` | |
@@ -469,6 +470,16 @@ Intentionally has **no foreign key constraints** (keeping indexed IDs + snapshot
     - Single callback URL `GET /mcp-servers/oauth/callback`; store `state -> mcp_server_id` in the encrypted web session (since `rmcp` generates `state`).
     - Public Client ID Metadata Document served at `GET /.well-known/mcp-client-metadata.json` and advertised via `with_client_metadata_url` when `APP_URL` is public HTTPS; falls back to Dynamic Client Registration with `application_type = "web"` + PKCE (`S256`) + RFC 8707 `resource`.
     - Dispatches `SyncMcpToolsJob` upon callback completion.
+
+### 5.5 Local Bridge (`mcp-manager bridge`)
+Some MCP servers only exist on a developer machine (a stdio command with access to local files or apps). They are registered in the web UI like any other MCP server, with `transport_mode = local_stdio`, and get the same assignments, agent filters, per-tool toggles, kill switches, and activity log. Only execution happens on the machine.
+
+- **One binary, two modes:** `mcp-manager bridge` is dispatched in `main` before the web application boots, so a developer machine needs no database, `.env`, or `APP_KEY`. It reads `--url`/`MCP_MANAGER_URL`, `--token`/`MCP_MANAGER_TOKEN`, and optionally `--agent`/`MCP_MANAGER_AGENT` and `--project`/`MCP_MANAGER_PROJECT`.
+- **Agent side:** the agent launches the bridge as a stdio MCP server (Connect page → "Local bridge" snippets). The bridge identifies itself to the remote with the machine token plus `X-MCP-Bridge`, `X-MCP-Agent`, `X-MCP-Project`, and `X-MCP-Project-Path`, so the remote resolves the same `GatewayContext` as for direct `/mcp` clients.
+- **Startup and `tools/list`:** the bridge loads `GET /bridge/servers` (the enabled local servers assigned to this machine or project and allowed for this agent, including environment and the injected credential secret), starts each command as a child process, and reports its tools with `PUT /bridge/servers/{mcp_server}/tools` (stored as regular `mcp_tools`; a failed start is reported as the server's sync error). It then returns the remote's policy-filtered `tools/list`. Every `tools/list` repeats this reconciliation, so a changed definition restarts its child and a removed one stops it.
+- **Local tools are bridge-only:** `POST /mcp` lists tools of local servers only for requests carrying `X-MCP-Bridge`, marked with `_meta["io.mcp-manager/local"] = { server_id, upstream_name }` (stripped by the bridge before the agent sees them). A direct `tools/call` for a local tool is denied with a hint to connect through the bridge, and the web Tool Tester refuses local tools.
+- **`tools/call`:** remote tools are forwarded to `POST /mcp` unchanged. For a local tool the bridge calls `POST /bridge/tool-calls` first: the remote applies kill switches and `authorize_tool_call`, logs a denial or opens an `activity_logs` row (`source = local_bridge`, redacted arguments) and returns `{ allowed, call_id, server_id, upstream_name, timeout_ms }`. The bridge runs the tool on its child process and closes the row with `PATCH /bridge/tool-calls/{call_id}` (`status`, `duration_ms`, `response_bytes`). A row whose bridge never reports back stays an `error` saying so. Tool results never leave the machine.
+- **Trust model:** enforcement for local tools is cooperative, because the bridge and the local server both run under the developer's account. Commands and environment are defined on the remote and run without a local confirmation step, so anyone who controls the web account can run commands on machines that run the bridge. Credential secrets attached to a local server are delivered to machine tokens of assigned machines.
 
 ---
 
@@ -624,6 +635,7 @@ The UI follows a calm, high-clarity light control-plane aesthetic:
 | **Auth & SSO** | `GET/POST /login`, `GET/POST /register`, `POST /logout`, email verification, password reset, `GET /auth/{provider}/redirect`, `GET /auth/{provider}/callback` | `auth/login`, `auth/register`, `auth/verification`, `auth/social`, `auth/passwords` | `Auth/Login`, `Auth/Register`, `Auth/VerifyEmail`, `Auth/ForgotPassword`, `Auth/ResetPassword` |
 | **Dashboard & Pause** | `GET /`, `POST /gateway/pause`, `DELETE /gateway/pause` | `dashboard`, `gateway_pauses` | `Dashboard` |
 | **Machines** | `GET/POST /machines`, `GET/PATCH/DELETE /machines/{machine}` | `machines` | `Machines/Index`, `Machines/Show` (tabs: Overview & Connect, Tokens, Machine-wide MCPs, Effective Tools + Tester) |
+| **Local MCP Servers** | `POST /local-mcp-servers`, `PATCH /local-mcp-servers/{mcp_server}` | `local_mcp_servers` | `McpServers/Create` ("Local (stdio via bridge)" form), `McpServers/Show` (launch settings; list, toggles, and deletion are shared with remote servers) |
 | **Token Management** | `GET /tokens`, `POST /machines/{machine}/tokens`, `DELETE /machine-tokens/{token}`, `GET /machine-tokens/{token}/secret` | `machine_tokens`, `machine_token_secrets` | `Tokens/Index` (all tokens across machines, optional `bound_agent_slug` & `bound_project_id`, reveal on creation via encrypted `inertia::flash`, "Show token" on demand, revoke) |
 | **Connect Flow** | `GET /machines/{machine}/connect` (`?project=...`) | `machine_connections::show` | `Machines/Connect` (agent selector: Claude Code, Codex, Cursor, OpenCode, Antigravity, T3 Code, Generic HTTP; always includes `?agent=<slug>`, optional `?project=<key>` where client supports per-project configs; offers env-var snippets like `${MCP_MANAGER_TOKEN}` / `bearer_token_env_var` AND inline-token snippets during one-time creation for GUI-launched apps) |
 | **Projects** | `GET/POST /projects`, `GET/PATCH/DELETE /projects/{project}` | `projects` | `Projects/Index` (`Auto-discovered` vs `Manual` badges), `Projects/Show` (project MCP assignments, per-tool overrides, Effective Tools preview + Tester with machine/agent selector, connect snippet) |
@@ -641,13 +653,14 @@ The UI follows a calm, high-clarity light control-plane aesthetic:
 - `GET /mcp` — Returns `405 Method Not Allowed` explaining stateless `POST /mcp`.
 - `PUT /uploads/{public_id}` — Single-use binary staging endpoint (`Authorization: Bearer <ticket>`, `LimitBody::none()` + 50 MB streaming byte cap, `Timeout::after(5.minutes())`, raw Axum `Body` stream extractor).
 - `GET /.well-known/mcp-client-metadata.json` — Public OAuth 2.1 Client ID Metadata Document (active when `APP_URL` is public HTTPS).
+- `GET /bridge/servers`, `PUT /bridge/servers/{mcp_server}/tools`, `POST /bridge/tool-calls`, `PATCH /bridge/tool-calls/{activity_log}` — Machine-token API used by `mcp-manager bridge` (§5.5). They share the per-token rate limiter with `POST /mcp`, except closing a call.
 
 ---
 
 ## 10. Security Threat Model & Invariants
 
-1. **Zero Secret Exposure to Agents or JS:** Upstream OAuth tokens, static API keys, and custom tool secrets live encrypted in SQLite (`laravel::crypt`, `#[serde(skip)]`). Custom JS scripts receive only opaque sentinel handles substituted by Rust in `ctx.fetch` headers **exclusively** for requests matching `credential.allowed_hosts` (rejected in URL/body/multipart text; never redirected cross-host).
-2. **Zero Secret Exposure to Frontend / Logs / Sessions:** `SESSION_ENCRYPT=true`; plaintext Machine Tokens are revealed once via encrypted `inertia::flash` (never page props); upload tickets travel in `Authorization` headers; `reqwest::Error::without_url()` strips query-param secrets from all errors.
+1. **Zero Secret Exposure to Agents or JS:** Upstream OAuth tokens, static API keys, and custom tool secrets live encrypted in SQLite (`laravel::crypt`, `#[serde(skip)]`). The one deliberate exception is a static secret attached to a `local_stdio` server, which the bridge on an assigned machine receives to pass to the local command (§5.5). Custom JS scripts receive only opaque sentinel handles substituted by Rust in `ctx.fetch` headers **exclusively** for requests matching `credential.allowed_hosts` (rejected in URL/body/multipart text; never redirected cross-host).
+2. **Zero Secret Exposure to Frontend / Logs / Sessions:** `SESSION_ENCRYPT=true`; plaintext Machine Tokens are revealed via encrypted `inertia::flash` on creation and afterwards only on demand to their owner through a `no-store` endpoint (never page props); upload tickets travel in `Authorization` headers; `reqwest::Error::without_url()` strips query-param secrets from all errors.
 3. **Database-Enforced Multi-Tenant Isolation:** Composite foreign keys `(fk_id, user_id)` across all tenant-scoped tables prevent cross-account ID spoofing in request bodies; all `#[policy]` structs return `Access::deny_as_not_found()` (`404`).
 4. **End-to-End SSRF Defense:** Pre-request IP-literal blocklist check + `SafeDnsResolver` at connect time + `.https_only(true)` + `.no_proxy()` + `redirect::Policy::none()` + full non-global IPv4/IPv6/IPv4-mapped blocklists across upstream MCP transports, OAuth flows (`AuthorizationManager::new`), and custom JS `ctx.fetch`. `jsonschema` built with `default-features = false` + non-local `$ref` rejection on save.
 5. **SSO Account-Takeover & Registration Protection:** `ALLOW_REGISTRATION` and `ALLOWED_REGISTRATION_DOMAINS` apply to both password and SSO sign-ups; auto-linking an unverified local email via trusted SSO clears the local password; OIDC reads `userinfo` and namespaces `oidc:<issuer>`.

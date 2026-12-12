@@ -200,6 +200,7 @@ export default function ActivityIndex({
                             >
                                 <option value="">All sources</option>
                                 <option value="mcp_gateway">MCP Gateway</option>
+                                <option value="local_bridge">Local Bridge</option>
                                 <option value="web_playground">Tool Tester</option>
                                 <option value="staged_upload">Staged Upload</option>
                             </Select>

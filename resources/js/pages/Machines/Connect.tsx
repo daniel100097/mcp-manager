@@ -1,9 +1,9 @@
 import { Head, router } from '@inertiajs/react';
 import { KeyRound } from 'lucide-react';
 import { useState } from 'react';
-import { ConnectSnippets, formatAgent, KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import { ConnectSnippets, formatAgent, KNOWN_AGENTS, type ConnectMode } from '../../components/ConnectSnippets';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
-import { Button, Card, Field, Input, PageHeader } from '../../components/ui';
+import { Button, Card, Field, Input, PageHeader, SegmentedControl } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Machine, MachineToken, Project } from '../../types';
 
@@ -18,6 +18,7 @@ interface Props {
 export default function MachinesConnect({ machine, tokens, projects, initial_project_key, mcp_url }: Props) {
     const [agent, setAgent] = useState<string>('claude-code');
     const [projectKey, setProjectKey] = useState<string>(initial_project_key ?? '');
+    const [mode, setMode] = useState<ConnectMode>('remote');
     const [issuing, setIssuing] = useState(false);
 
     const createTokenForAgent = () => {
@@ -54,7 +55,7 @@ export default function MachinesConnect({ machine, tokens, projects, initial_pro
                 }
             />
 
-            <CreatedTokenBanner mcpUrl={mcp_url} />
+            <CreatedTokenBanner mcpUrl={mcp_url} mode={mode} />
 
             <Card
                 title="Choose agent and optional project"
@@ -102,7 +103,26 @@ export default function MachinesConnect({ machine, tokens, projects, initial_pro
                         </datalist>
                     </Field>
 
-                    <ConnectSnippets mcpUrl={mcp_url} agent={agent} projectKey={projectKey} />
+                    <div className="flex flex-col gap-2">
+                        <div>
+                            <SegmentedControl
+                                ariaLabel="How the agent connects"
+                                value={mode}
+                                onChange={setMode}
+                                options={[
+                                    { value: 'remote', label: 'Remote endpoint' },
+                                    { value: 'bridge', label: 'Local bridge' },
+                                ]}
+                            />
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                            {mode === 'remote'
+                                ? 'The agent talks to the remote gateway directly. Local MCP servers are not available this way.'
+                                : 'The agent starts mcp-manager bridge on this machine. It proxies the gateway and also runs the local MCP servers assigned to this machine.'}
+                        </p>
+                    </div>
+
+                    <ConnectSnippets mcpUrl={mcp_url} agent={agent} projectKey={projectKey} mode={mode} />
                 </div>
             </Card>
         </AppLayout>

@@ -67,19 +67,142 @@ function CopyableCode({ label, code }: { label: string; code: string }) {
     );
 }
 
+export type ConnectMode = 'remote' | 'bridge';
+
+/// Snippets that launch `mcp-manager bridge` as a stdio server, for agents that also need this machine's local tools.
+function bridgeSnippet(
+    mcpUrl: string,
+    agent: string,
+    projectKey: string | null | undefined,
+    token: string | null,
+): { title: string; snippet: string; note: string } {
+    const baseUrl = mcpUrl.replace(/\/mcp\/?$/, '');
+    const args = ['bridge'];
+    if (agent && agent !== 'generic') {
+        args.push('--agent', agent);
+    }
+    if (projectKey && projectKey.trim() !== '') {
+        args.push('--project', projectKey.trim().toLowerCase());
+    }
+    const inheritNote =
+        'The bridge reads MCP_MANAGER_TOKEN from the environment your agent starts in, so the token stays out of config files.';
+
+    switch (agent) {
+        case 'claude-code':
+            return {
+                title: 'Claude Code CLI command',
+                snippet: [
+                    'claude mcp add mcpm \\',
+                    `  -e MCP_MANAGER_URL=${baseUrl} \\`,
+                    ...(token ? [`  -e MCP_MANAGER_TOKEN=${token} \\`] : []),
+                    `  -- mcp-manager ${args.join(' ')}`,
+                ].join('\n'),
+                note: inheritNote,
+            };
+        case 'codex':
+            return {
+                title: 'Codex (~/.codex/config.toml)',
+                snippet: [
+                    '[mcp_servers.mcpm]',
+                    'command = "mcp-manager"',
+                    `args = [${args.map((arg) => `"${arg}"`).join(', ')}]`,
+                    token
+                        ? `env = { MCP_MANAGER_URL = "${baseUrl}", MCP_MANAGER_TOKEN = "${token}" }`
+                        : `env = { MCP_MANAGER_URL = "${baseUrl}" }\nenv_vars = ["MCP_MANAGER_TOKEN"]`,
+                ].join('\n'),
+                note: inheritNote,
+            };
+        case 'opencode':
+            return {
+                title: 'OpenCode (opencode.json)',
+                snippet: JSON.stringify(
+                    {
+                        mcp: {
+                            mcpm: {
+                                type: 'local',
+                                command: ['mcp-manager', ...args],
+                                environment: {
+                                    MCP_MANAGER_URL: baseUrl,
+                                    MCP_MANAGER_TOKEN: token ?? '{env:MCP_MANAGER_TOKEN}',
+                                },
+                            },
+                        },
+                    },
+                    null,
+                    2,
+                ),
+                note: inheritNote,
+            };
+        case 'cursor':
+        case 'antigravity':
+            return {
+                title:
+                    agent === 'cursor' ? 'Cursor (.cursor/mcp.json)' : 'Antigravity (~/.gemini/config/mcp_config.json)',
+                snippet: JSON.stringify(
+                    {
+                        mcpServers: {
+                            mcpm: {
+                                command: 'mcp-manager',
+                                args,
+                                env: {
+                                    MCP_MANAGER_URL: baseUrl,
+                                    ...(token ? { MCP_MANAGER_TOKEN: token } : {}),
+                                },
+                            },
+                        },
+                    },
+                    null,
+                    2,
+                ),
+                note: 'GUI-launched apps may not inherit shell env vars—use the inline token if the bridge reports a missing MCP_MANAGER_TOKEN.',
+            };
+        default:
+            return {
+                title: agent === 't3-code' ? 'T3 Code (Settings → Tools → MCP servers)' : 'Any stdio MCP client',
+                snippet: [
+                    `Command: mcp-manager ${args.join(' ')}`,
+                    `Environment: MCP_MANAGER_URL=${baseUrl}`,
+                    `             MCP_MANAGER_TOKEN=${token ?? '<YOUR_MACHINE_TOKEN>'}`,
+                ].join('\n'),
+                note: 'Register it as a local (stdio) MCP server with these environment variables.',
+            };
+    }
+}
+
 export function ConnectSnippets({
     mcpUrl,
     agent,
     projectKey,
     plaintextToken,
     useEnvVar = true,
+    mode = 'remote',
 }: {
     mcpUrl: string;
     agent: string;
     projectKey?: string | null;
     plaintextToken?: string | null;
     useEnvVar?: boolean;
+    mode?: ConnectMode;
 }) {
+    if (mode === 'bridge') {
+        const bridge = bridgeSnippet(mcpUrl, agent, projectKey, useEnvVar ? null : (plaintextToken ?? null));
+        return (
+            <div className="flex flex-col gap-4">
+                {useEnvVar && (
+                    <CopyableCode
+                        label="Shell environment variable"
+                        code={`export MCP_MANAGER_TOKEN="${plaintextToken || '<YOUR_MACHINE_TOKEN>'}"`}
+                    />
+                )}
+                <CopyableCode label={bridge.title} code={bridge.snippet} />
+                <p className="text-xs text-zinc-500">
+                    {bridge.note} The <code className="font-mono">mcp-manager</code> binary must be installed on this
+                    machine.
+                </p>
+            </div>
+        );
+    }
+
     const url = buildEndpointUrl(mcpUrl, agent, projectKey);
     const tokenValue = !useEnvVar && plaintextToken ? plaintextToken : '${MCP_MANAGER_TOKEN}';
     const envExport = `export MCP_MANAGER_TOKEN="${plaintextToken || '<YOUR_MACHINE_TOKEN>'}"`;

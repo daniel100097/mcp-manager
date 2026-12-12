@@ -1,7 +1,8 @@
 import { Form, Head, Link } from '@inertiajs/react';
 import { ArrowLeft } from 'lucide-react';
 import { useState } from 'react';
-import { Button, Card, FieldError, Input, Select, Textarea } from '../../components/ui';
+import { LocalServerFields } from '../../components/LocalServerFields';
+import { Button, Card, Field, FieldError, Input, SegmentedControl, Select, Textarea } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { Credential } from '../../types';
 
@@ -9,7 +10,58 @@ interface Props {
     credentials: Credential[];
 }
 
+type Transport = 'remote' | 'local';
+
+function LocalServerForm({ credentials }: Props) {
+    return (
+        <Form action="/local-mcp-servers" method="post" className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
+            {({ errors, processing }) => (
+                <>
+                    <Field label="Display name" error={errors.name} required>
+                        <Input name="name" placeholder="Local Notes" required />
+                    </Field>
+
+                    <Field
+                        label="Slug (immutable tool prefix)"
+                        hint="Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from name."
+                        error={errors.slug}
+                    >
+                        <Input name="slug" placeholder="notes" className="font-mono" />
+                    </Field>
+
+                    <LocalServerFields credentials={credentials} errors={errors} />
+
+                    <Field label="Newly synced tools default" error={errors.default_new_tools_mode}>
+                        <Select name="default_new_tools_mode" defaultValue="enable_all">
+                            <option value="enable_all">Enable all discovered tools</option>
+                            <option value="read_only_hint_only">Enable read-only hinted tools only</option>
+                            <option value="disable_all">Disable all new tools until reviewed</option>
+                        </Select>
+                    </Field>
+
+                    <Field label="Call timeout (ms)" error={errors.timeout_ms}>
+                        <Input name="timeout_ms" type="number" min={1000} max={60000} defaultValue={30000} />
+                    </Field>
+
+                    <div className="flex items-center gap-2 sm:col-span-2">
+                        <Button type="submit" variant="primary" disabled={processing}>
+                            {processing ? 'Saving…' : 'Create local MCP server'}
+                        </Button>
+                        <Link
+                            href="/mcp-servers"
+                            className="inline-flex h-9 items-center rounded-[10px] px-3.5 text-[13.5px] font-medium text-zinc-600 hover:bg-zinc-100"
+                        >
+                            Cancel
+                        </Link>
+                    </div>
+                </>
+            )}
+        </Form>
+    );
+}
+
 export default function McpServersCreate({ credentials }: Props) {
+    const [transport, setTransport] = useState<Transport>('remote');
     const [authMode, setAuthMode] = useState('none');
 
     const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
@@ -28,11 +80,33 @@ export default function McpServersCreate({ credentials }: Props) {
                 </Link>
                 <h1 className="text-2xl font-semibold tracking-[-0.02em] text-zinc-950">Add MCP server</h1>
                 <p className="text-[13px] text-zinc-500">
-                    Register a remote Streamable HTTP MCP provider (protocol versions 2025-03-26 through 2026-07-28).
+                    {transport === 'remote'
+                        ? 'Register a remote Streamable HTTP MCP provider (protocol versions 2025-03-26 through 2026-07-28).'
+                        : 'Register a stdio MCP server that only exists on your machine. The mcp-manager bridge launches it there, under the same assignments, tool toggles, and activity log as remote servers.'}
                 </p>
+                <div className="mt-1">
+                    <SegmentedControl
+                        ariaLabel="Where the server runs"
+                        value={transport}
+                        onChange={setTransport}
+                        options={[
+                            { value: 'remote', label: 'Remote (HTTP)' },
+                            { value: 'local', label: 'Local (stdio via bridge)' },
+                        ]}
+                    />
+                </div>
             </header>
 
-            <Card title="Server configuration">
+            {transport === 'local' && (
+                <Card
+                    title="Local server configuration"
+                    description="The command runs on every machine this server is assigned to, started by `mcp-manager bridge`."
+                >
+                    <LocalServerForm credentials={credentials} />
+                </Card>
+            )}
+
+            <Card title="Server configuration" className={transport === 'local' ? 'hidden' : ''}>
                 <Form action="/mcp-servers" method="post" className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
                     {({ errors, processing }) => (
                         <>

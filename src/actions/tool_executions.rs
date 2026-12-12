@@ -33,6 +33,8 @@ pub enum ToolExecutionError {
     CustomTool(#[from] JsToolError),
     #[error("MCP server not found")]
     ServerNotFound,
+    #[error("This tool runs on your machine through `mcp-manager bridge` and cannot be run from the web UI")]
+    LocalServer,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,6 +148,10 @@ pub async fn execute_upstream_tool(
 
     if !server.is_enabled {
         return Ok(Err(ToolExecutionError::ServerDisabled));
+    }
+
+    if server.is_local() {
+        return Ok(Err(ToolExecutionError::LocalServer));
     }
 
     let req_summary = Some(Value::Object(args.clone()));

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::models::{Credential, User};
 
 pub const TRANSPORT_STREAMABLE_HTTP: &str = "streamable_http";
+pub const TRANSPORT_LOCAL_STDIO: &str = "local_stdio";
 
 pub const AUTH_MODE_NONE: &str = "none";
 pub const AUTH_MODE_BEARER_TOKEN: &str = "bearer_token";
@@ -62,6 +63,21 @@ pub struct OAuthServerConfig {
     pub use_client_metadata_doc: bool,
 }
 
+/// How the `mcp-manager bridge` CLI launches a server that only exists on the developer's machine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, db::Json)]
+pub struct LocalServerConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Environment variable that receives the attached credential's secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+}
+
 #[model]
 pub struct McpServer {
     pub id: u64,
@@ -79,6 +95,7 @@ pub struct McpServer {
     pub oauth_config: Option<OAuthServerConfig>,
     #[serde(skip)]
     pub oauth_client_secret: Option<Encrypted<String>>,
+    pub local_config: Option<LocalServerConfig>,
     #[default]
     pub is_enabled: bool,
     #[default]
@@ -98,6 +115,12 @@ pub struct McpServer {
     pub credential: BelongsTo<Option<Credential>>,
     #[has_many]
     pub tools: HasMany<McpTool>,
+}
+
+impl McpServer {
+    pub fn is_local(&self) -> bool {
+        self.transport_mode == TRANSPORT_LOCAL_STDIO
+    }
 }
 
 pub struct McpServerPolicy;
