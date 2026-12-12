@@ -208,7 +208,7 @@ async fn syncs_upstream_tools_injects_auth_and_executes_preserving_raw_json(app:
         .iter()
         .find(|t| t.upstream_name == "echo-exact")
         .expect("echo tool synced");
-    assert_eq!(echo_tool.exposed_name, "mock__echo_exact");
+    assert_eq!(echo_tool.exposed_name, "echo_exact");
 
     // Toggle tool off and back on.
     app.patch(format!("/mcp-tools/{}", echo_tool.id))

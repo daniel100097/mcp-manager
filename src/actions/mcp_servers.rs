@@ -5,8 +5,9 @@ use laravel::model::{create, update};
 use rmcp::model::Tool;
 
 use crate::models::{
-    AuthInjectionConfig, McpServer, McpTool, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY,
-    SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING, User, generate_exposed_name,
+    AuthInjectionConfig, McpServer, McpTool, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY, NamedTool,
+    SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING, User, exposed_tool_names,
+    generate_exposed_name,
 };
 use crate::services::upstream_mcp;
 
@@ -95,6 +96,53 @@ pub async fn record_sync_error(mcp_server_id: u64, message: &str) -> laravel::Re
     }
 
     Ok(())
+}
+
+/// Renames the user's MCP tools to what the naming rules give them now: their own name, or their
+/// server's slug in front where several of the user's servers have a tool of that name.
+pub async fn refresh_tool_names(user_id: u64) -> laravel::Result<()> {
+    let servers = McpServer::query().filter(McpServer::user_id.eq(user_id)).get().await?;
+    let slugs: HashMap<u64, String> = servers.into_iter().map(|server| (server.id, server.slug)).collect();
+
+    let tools = McpTool::query()
+        .filter(McpTool::user_id.eq(user_id))
+        .order_by(McpTool::id.asc())
+        .get()
+        .await?;
+    let to_name: Vec<NamedTool<'_>> = tools
+        .iter()
+        .map(|tool| NamedTool {
+            server_slug: slugs.get(&tool.mcp_server_id).map_or("server", String::as_str),
+            upstream_name: &tool.upstream_name,
+        })
+        .collect();
+    let names = exposed_tool_names(&to_name, &HashSet::new());
+
+    let mut renamed: Vec<(McpTool, String)> = tools
+        .into_iter()
+        .zip(names)
+        .filter(|(tool, name)| tool.exposed_name != *name)
+        .collect();
+    if renamed.is_empty() {
+        return Ok(());
+    }
+
+    db::transaction(async |_tx| {
+        // Tools may trade names, which the unique index only allows through a name none of them ends up with...
+        for (tool, _) in &mut renamed {
+            let parked = format!("renaming__{}", tool.id);
+            update!(tool { exposed_name: parked }).await?;
+        }
+        for (tool, name) in &mut renamed {
+            update!(tool {
+                exposed_name: name.as_str(),
+            })
+            .await?;
+        }
+
+        Ok(())
+    })
+    .await
 }
 
 /// Adds another user's shared server to `user`'s account as a linked server holding a copy of its tools.
@@ -200,7 +248,7 @@ pub async fn save_listed_tools(
     let server_slug = server.slug.clone();
     let default_mode = server.default_new_tools_mode.clone();
 
-    db::transaction(async |_tx| {
+    let tool_count = db::transaction(async |_tx| {
         let existing_server_tools = McpTool::query()
             .filter(McpTool::mcp_server_id.eq(server.id))
             .get()
@@ -233,6 +281,7 @@ pub async fn save_listed_tools(
                 })
                 .await?;
             } else {
+                // A prefixed name is always free, so the tool starts with one until all names are settled below...
                 let exposed_name = generate_exposed_name(&server_slug, &upstream_name, &used_exposed_names);
                 used_exposed_names.insert(exposed_name.clone());
 
@@ -280,5 +329,9 @@ pub async fn save_listed_tools(
 
         Ok(seen_upstream.len())
     })
-    .await
+    .await?;
+
+    refresh_tool_names(user_id).await?;
+
+    Ok(tool_count)
 }

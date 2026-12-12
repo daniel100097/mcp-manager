@@ -6,6 +6,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::{Sometimes, invalid};
 
+use crate::actions::mcp_servers::refresh_tool_names;
 use crate::models::{
     AUTH_MODE_NONE, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, LocalServerConfig, McpServer,
     McpServerPolicy, McpTool, NEW_TOOLS_ENABLE_ALL, SYNC_STATUS_PENDING, TRANSPORT_LOCAL_STDIO, User,
@@ -208,6 +209,10 @@ pub async fn update(
         Ok(())
     })
     .await?;
+
+    if becomes_local_only {
+        refresh_tool_names(user.id).await?;
+    }
 
     inertia::flash("toast", "Local MCP server updated.")?;
     Ok(Redirect::back())

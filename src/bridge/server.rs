@@ -77,8 +77,8 @@ impl Bridge {
             }
         }
 
-        let mut taken_names: HashSet<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
-        for private in self.local.private_tools(&mut taken_names) {
+        let taken_names: HashSet<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        for private in self.local.private_tools(&taken_names) {
             routes.insert(
                 private.tool.name.to_string(),
                 LocalRoute::Private {

@@ -267,7 +267,7 @@ async fn only_the_owner_manages_a_shared_server_and_others_add_a_linked_copy(app
         .get()
         .await?;
     assert_eq!(copied.len(), 1);
-    assert_eq!(copied[0].exposed_name, "tracker_2__get_issue");
+    assert_eq!(copied[0].exposed_name, "get_issue");
     assert_eq!(copied[0].user_id, bob.id);
 
     app.get(format!("/mcp-servers/{}", linked.id))
@@ -331,7 +331,7 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
     })
     .await?;
 
-    let result = call_tool(&app, &bob, "tracker__get_issue").await;
+    let result = call_tool(&app, &bob, "get_issue").await;
     assert_eq!(result["content"][0]["text"], json!("Bearer alice-secret"));
 
     // The owner turns one tool off: it disappears for everyone using the shared server.
@@ -344,16 +344,13 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
         .await
         .assert_redirect();
 
-    let copy = McpTool::first_where(McpTool::exposed_name.eq("tracker__get_issue") & McpTool::user_id.eq(bob.user.id))
+    let copy = McpTool::first_where(McpTool::exposed_name.eq("get_issue") & McpTool::user_id.eq(bob.user.id))
         .await?
         .expect("linked tool exists");
     assert!(copy.is_removed_upstream);
+    assert_eq!(call_tool(&app, &bob, "get_issue").await["isError"], json!(true));
     assert_eq!(
-        call_tool(&app, &bob, "tracker__get_issue").await["isError"],
-        json!(true)
-    );
-    assert_eq!(
-        call_tool(&app, &bob, "tracker__delete_issue").await["content"][0]["text"],
+        call_tool(&app, &bob, "delete_issue").await["content"][0]["text"],
         json!("Bearer alice-secret")
     );
 
@@ -363,7 +360,7 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
         .await
         .assert_redirect();
     assert_eq!(
-        call_tool(&app, &bob, "tracker__get_issue").await["content"][0]["text"],
+        call_tool(&app, &bob, "get_issue").await["content"][0]["text"],
         json!("Bearer alice-secret")
     );
 
@@ -373,7 +370,7 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
         .await
         .assert_redirect();
 
-    let denied = call_tool(&app, &bob, "tracker__delete_issue").await;
+    let denied = call_tool(&app, &bob, "delete_issue").await;
     assert_eq!(denied["isError"], json!(true));
     assert!(
         denied["content"][0]["text"]
@@ -399,7 +396,7 @@ async fn linked_servers_are_served_with_the_owners_credential_while_the_owner_of
         .await
         .assert_redirect();
     assert_eq!(
-        call_tool(&app, &bob, "tracker__get_issue").await["content"][0]["text"],
+        call_tool(&app, &bob, "get_issue").await["content"][0]["text"],
         json!("Bearer alice-secret")
     );
 

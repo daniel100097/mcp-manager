@@ -255,7 +255,7 @@ Represents an upstream remote MCP server added by a user.
 | `id` | `id` | `UNIQUE(id, user_id)` for composite FKs |
 | `user_id` | `foreign_id -> users(id)` | `cascade_on_delete()`, indexed |
 | `name` | `string(120)` | Display name, e.g. `"YouTrack"`, `"Linear"` |
-| `slug` | `string(24)` | Immutable after creation; `^[a-z][a-z0-9_]{0,23}$` (no `__`; `custom` and `mcp_manager` reserved after normalization); `UNIQUE(user_id, slug)` |
+| `slug` | `string(24)` | Immutable after creation; prefixes the server's tool names only where they are not unique (§5.3); `^[a-z][a-z0-9_]{0,23}$` (no `__`; `custom` and `mcp_manager` reserved after normalization); `UNIQUE(user_id, slug)` |
 | `endpoint_url` | `string(1024)` | Upstream HTTPS URL |
 | `transport_mode` | `string(32)` | `streamable_http` (default) \| `local_stdio` (runs on developer machines through `mcp-manager bridge`, see §5.5) |
 | `detected_protocol_version` | `string(32) NULL` | e.g., `2026-07-28`, `2025-11-25`, `2025-06-18`, `2025-03-26` |
@@ -284,7 +284,7 @@ Cached tool definitions discovered from each `mcp_server`.
 | `user_id` | `foreign_id -> users(id)` | `cascade_on_delete()` |
 | `mcp_server_id` | `foreign_id` | Composite FK `(mcp_server_id, user_id) -> mcp_servers(id, user_id)` `cascade_on_delete()` |
 | `upstream_name` | `string(255)` | Exact tool name on upstream server; `UNIQUE(mcp_server_id, upstream_name)` |
-| `exposed_name` | `string(40)` | Deterministic unique gateway name (`UNIQUE(user_id, exposed_name)`), charset `^[a-z0-9_]{1,40}$` so even with agent prefixes (e.g., `mcp__mcpm__`) total length stays ≤ 64 chars for LLM APIs |
+| `exposed_name` | `string(40)` | Unique gateway name (`UNIQUE(user_id, exposed_name)`), charset `^[a-z0-9_]{1,40}$` so even with agent prefixes (e.g., `mcp__mcpm__`) total length stays ≤ 64 chars for LLM APIs. Recomputed for all of a user's tools whenever their set of tools changes (§5.3). |
 | `raw_definition` | `json` | Full upstream MCP `Tool` JSON (`description`, `inputSchema`, `title`, `outputSchema`, `icons`, `annotations`, `_meta`) — single source of truth, passed through faithfully |
 | `is_enabled` | `boolean` | **Server-level default** (`true`/`false`, overridable per machine/project in `tool_overrides`) |
 | `is_removed_upstream` | `boolean` | Marks tools absent on last sync without destroying user overrides |
@@ -444,9 +444,10 @@ Intentionally has **no foreign key constraints** (keeping indexed IDs + snapshot
    - *Security note:* Unbound agent headers/params are client-reported DX filters, not a security boundary. Users needing strict per-agent or per-project isolation create a dedicated Machine Token with `bound_agent_slug` and/or `bound_project_id`.
 
 ### 5.3 Tool Namespacing & Routing
-- Every `mcp_tool` and `custom_tool` stores a precomputed, user-unique `exposed_name` (≤ 40 chars, `^[a-z0-9_]{1,40}$`).
-- Default format: `<server_slug>__<sanitized_upstream_name>` (non-alphanumeric chars collapsed to `_`, trimmed) and `custom__<tool_slug>`. Reserved prefixes (checked after normalization): `custom`, `mcp_manager`.
-- If the candidate exceeds 40 chars or collides with another tool for the same user, truncate to 33 chars and append `_<6-char-sha256-of-server-and-upstream-name>` deterministically.
+- Every `mcp_tool` and `custom_tool` stores a user-unique `exposed_name` (≤ 40 chars, `^[a-z0-9_]{1,40}$`).
+- **MCP tools keep their own name.** The exposed name is the sanitized upstream name (non-alphanumeric chars collapsed to `_`, trimmed), e.g. `netbird_api_request`. Only when several of the user's tools share that name do all of them get their server's slug in front: `youtrack__list_issues` and `linear__list_issues`. Sanitized names never contain `__`, so plain names, prefixed names, `custom__<tool_slug>`, and the built-in `mcp_manager__*` tools cannot collide. Reserved prefixes (checked after normalization): `custom`, `mcp_manager`.
+- **Fitting 40 chars:** a prefixed name that is too long gives up prefix before tool name: the slug is cut back to whole words (at least 4 chars, never to a reserved prefix). If the tool name itself does not fit, it is cut behind a prefix of at most 12 chars and gets `_<6-char-sha256-of-slug-and-upstream-name>` to stay unique; the same suffix resolves any remaining collision.
+- **Names follow the current set of tools** (`actions::mcp_servers::refresh_tool_names`): after every tool sync, bridge tool report, shared-tool refresh, and server deletion, all of the user's MCP tool names are recomputed and changed ones renamed in one transaction. So a tool gains its prefix when a second server brings the same name and loses it when it is unique again; overrides and toggles reference tool ids and survive. The bridge applies the same rules to local-only tools, treating the names the remote lists as taken.
 - `tools/call` routes strictly by exact `(user_id, exposed_name)` lookup, re-evaluates policy on every call, and forwards the original `upstream_name` to the upstream server.
 - In `tools/list`, custom tool schemas strip the internal `"x-mcp-upload"` property from `inputSchema` (strict MCP/JSON-Schema compatibility) and carry upload field names in `_meta["io.mcp-manager/uploadFields"]`.
 

@@ -283,8 +283,10 @@ export default function Dashboard({
                                                     ? lead.response_summary.error
                                                     : null;
                                             const { prefix, name } = splitToolName(lead.tool_name, lead.mcp_method);
-                                            const serverLabel = prefix
-                                                ? (serverNames[prefix] ?? (prefix === 'custom' ? 'Custom' : prefix))
+                                            const serverSlug = lead.server_slug ?? prefix;
+                                            const serverLabel = serverSlug
+                                                ? (serverNames[serverSlug] ??
+                                                  (serverSlug === 'custom' ? 'Custom' : serverSlug))
                                                 : null;
 
                                             return (

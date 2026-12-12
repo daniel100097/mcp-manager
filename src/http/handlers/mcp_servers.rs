@@ -9,6 +9,7 @@ use laravel::prelude::*;
 use laravel::validation::{Sometimes, invalid};
 use serde_json::json;
 
+use crate::actions::mcp_servers::refresh_tool_names;
 use crate::config::services::PlatformConfig;
 use crate::jobs::SyncMcpToolsJob;
 use crate::models::{
@@ -632,6 +633,8 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mcp_server: McpSe
     .await?;
 
     upstream_mcp::session_pool().evict_server(server_id).await;
+    // A tool that shared its name with one of the deleted server's tools is unique again...
+    refresh_tool_names(user.id).await?;
     inertia::flash("toast", "MCP server deleted.")?;
     Ok(Redirect::to("/mcp-servers"))
 }

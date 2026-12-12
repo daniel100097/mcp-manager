@@ -11,7 +11,7 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use super::Remote;
-use crate::models::generate_exposed_name;
+use crate::models::{NamedTool, exposed_tool_names};
 
 // First launches through `npx` or `uvx` download the package before the server can answer...
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
@@ -145,9 +145,9 @@ impl LocalServers {
         }
     }
 
-    /// The tools of running local-only servers, named `<server slug>__<tool>` like every gateway tool and
-    /// kept clear of `taken` names.
-    pub fn private_tools(&self, taken: &mut HashSet<String>) -> Vec<PrivateTool> {
+    /// The tools of running local-only servers under the names the agent calls them by. Like on the
+    /// gateway, a tool keeps its own name unless a tool in `taken` or another local-only tool has it too.
+    pub fn private_tools(&self, taken: &HashSet<String>) -> Vec<PrivateTool> {
         let mut servers: Vec<Arc<RunningServer>> = self
             .running()
             .values()
@@ -156,25 +156,32 @@ impl LocalServers {
             .collect();
         servers.sort_by(|a, b| a.launch.slug.cmp(&b.launch.slug));
 
-        let mut private = Vec::new();
-        for server in servers {
-            for tool in &server.tools {
-                let name = generate_exposed_name(&server.launch.slug, &tool.name, taken);
-                taken.insert(name.clone());
+        let tools: Vec<(&RunningServer, &Tool)> = servers
+            .iter()
+            .flat_map(|server| server.tools.iter().map(move |tool| (server.as_ref(), tool)))
+            .collect();
+        let to_name: Vec<NamedTool<'_>> = tools
+            .iter()
+            .map(|(server, tool)| NamedTool {
+                server_slug: &server.launch.slug,
+                upstream_name: &tool.name,
+            })
+            .collect();
 
-                let upstream_name = tool.name.to_string();
-                let mut tool = tool.clone();
-                tool.name = name.into();
-                private.push(PrivateTool {
+        tools
+            .iter()
+            .zip(exposed_tool_names(&to_name, taken))
+            .map(|((server, tool), name)| {
+                let mut named = (*tool).clone();
+                named.name = name.into();
+                PrivateTool {
                     server_id: server.launch.id,
-                    upstream_name,
+                    upstream_name: tool.name.to_string(),
                     timeout: Duration::from_millis(server.launch.timeout_ms),
-                    tool,
-                });
-            }
-        }
-
-        private
+                    tool: named,
+                }
+            })
+            .collect()
     }
 
     pub fn is_running(&self, server_id: u64) -> bool {

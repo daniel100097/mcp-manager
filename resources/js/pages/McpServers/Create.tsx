@@ -22,8 +22,8 @@ function LocalServerForm({ credentials }: Props) {
                     </Field>
 
                     <Field
-                        label="Slug (immutable tool prefix)"
-                        hint="Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from name."
+                        label="Slug"
+                        hint="Put in front of a tool's name (`slug__tool`) only when another of your servers has a tool of the same name. Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from name."
                         error={errors.slug}
                     >
                         <Input name="slug" placeholder="notes" className="font-mono" />
@@ -120,12 +120,13 @@ export default function McpServersCreate({ credentials }: Props) {
 
                             <div>
                                 <label htmlFor="slug" className="mb-1.5 block text-[13px] font-medium text-zinc-800">
-                                    Slug (immutable tool prefix)
+                                    Slug
                                 </label>
                                 <Input id="slug" name="slug" placeholder="youtrack" className="font-mono" />
                                 <p className="mt-1 text-xs text-zinc-400">
-                                    Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from
-                                    name.
+                                    Put in front of a tool's name (`slug__tool`) only when another of your servers has a
+                                    tool of the same name. Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`).
+                                    Leave blank to derive from name.
                                 </p>
                                 <FieldError message={errors.slug} />
                             </div>

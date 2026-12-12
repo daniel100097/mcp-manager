@@ -259,7 +259,7 @@ async fn bridge_reports_local_tools_which_only_bridge_clients_are_offered(app: A
     assert_eq!(synced.sync_status, SYNC_STATUS_OK);
     assert_eq!(synced.detected_protocol_version.as_deref(), Some("2025-06-18"));
     assert!(
-        McpTool::first_where(McpTool::exposed_name.eq("notes__search_notes"))
+        McpTool::first_where(McpTool::exposed_name.eq("search_notes"))
             .await?
             .is_some()
     );
@@ -289,7 +289,7 @@ async fn bridge_reports_local_tools_which_only_bridge_clients_are_offered(app: A
         .json();
     let tools = bridged["result"]["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 2);
-    assert_eq!(tools[1]["name"], json!("notes__search_notes"));
+    assert_eq!(tools[1]["name"], json!("search_notes"));
     assert_eq!(
         tools[1]["_meta"]["io.mcp-manager/local"],
         json!({ "server_id": server.id, "upstream_name": "search_notes" })
@@ -301,7 +301,7 @@ async fn bridge_reports_local_tools_which_only_bridge_clients_are_offered(app: A
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": { "name": "notes__search_notes", "arguments": { "query": "todo" } }
+            "params": { "name": "search_notes", "arguments": { "query": "todo" } }
         }))
         .header("authorization", &device.authorization)
         .header("accept", "application/json, text/event-stream")
@@ -336,7 +336,7 @@ async fn bridge_tool_calls_are_authorized_by_policy_and_recorded_with_their_outc
         .await
         .assert_ok();
 
-    let mut delete_note = McpTool::first_where(McpTool::exposed_name.eq("notes__delete_note"))
+    let mut delete_note = McpTool::first_where(McpTool::exposed_name.eq("delete_note"))
         .await?
         .expect("tool synced");
     update!(delete_note { is_enabled: false }).await?;
@@ -344,12 +344,12 @@ async fn bridge_tool_calls_are_authorized_by_policy_and_recorded_with_their_outc
     app.post("/bridge/tool-calls")
         .header("authorization", &device.authorization)
         .header("x-mcp-agent", "codex")
-        .json(json!({ "tool": "notes__delete_note", "arguments": { "id": "42" } }))
+        .json(json!({ "tool": "delete_note", "arguments": { "id": "42" } }))
         .await
         .assert_ok()
-        .assert_json(json!({ "allowed": false, "reason": "Tool `notes__delete_note` is disabled by policy." }));
+        .assert_json(json!({ "allowed": false, "reason": "Tool `delete_note` is disabled by policy." }));
 
-    let denied = ActivityLog::first_where(ActivityLog::tool_name.eq("notes__delete_note"))
+    let denied = ActivityLog::first_where(ActivityLog::tool_name.eq("delete_note"))
         .await?
         .expect("denial logged");
     assert_eq!(denied.status, ACTIVITY_STATUS_DENIED);
@@ -359,7 +359,7 @@ async fn bridge_tool_calls_are_authorized_by_policy_and_recorded_with_their_outc
         .post("/bridge/tool-calls")
         .header("authorization", &device.authorization)
         .header("x-mcp-agent", "codex")
-        .json(json!({ "tool": "notes__search_notes", "arguments": { "query": "todo", "api_token": "hunter2" } }))
+        .json(json!({ "tool": "search_notes", "arguments": { "query": "todo", "api_token": "hunter2" } }))
         .await
         .assert_ok()
         .assert_json(json!({
@@ -418,7 +418,7 @@ async fn local_tools_cannot_be_run_from_the_web_tool_tester(app: Application) ->
         .json(reported_tools())
         .await
         .assert_ok();
-    let tool = McpTool::first_where(McpTool::exposed_name.eq("notes__search_notes"))
+    let tool = McpTool::first_where(McpTool::exposed_name.eq("search_notes"))
         .await?
         .expect("tool synced");
 

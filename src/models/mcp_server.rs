@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
@@ -29,6 +29,14 @@ pub const SYNC_STATUS_AUTH_REQUIRED: &str = "auth_required";
 pub const SYNC_STATUS_ERROR: &str = "error";
 
 pub const RESERVED_SLUGS: &[&str] = &["custom", "mcp_manager"];
+
+const MAX_EXPOSED_NAME_LEN: usize = 40;
+/// Length of the `_` and six hash characters that keep a cut-off tool name unique.
+const HASH_SUFFIX_LEN: usize = 7;
+/// A shorter server prefix would no longer tell servers apart.
+const MIN_TOOL_PREFIX_LEN: usize = 4;
+/// Prefix length left to a tool whose own name is too long to keep whole.
+const CUT_NAME_PREFIX_LEN: usize = 12;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, db::Json)]
 pub struct AuthInjectionConfig {
@@ -321,36 +329,118 @@ pub fn sanitize_tool_segment(raw: &str) -> String {
     if trimmed.is_empty() { "tool".to_owned() } else { trimmed }
 }
 
-/// Generates a deterministic, ≤40-char exposed tool name (`^[a-z0-9_]{1,40}$`) that avoids
-/// collisions with `existing_names` (including tools from other servers for the same user).
-pub fn generate_exposed_name(server_slug: &str, upstream_name: &str, existing_names: &HashSet<String>) -> String {
-    let sanitized = sanitize_tool_segment(upstream_name);
-    let candidate = format!("{server_slug}__{sanitized}");
+/// A tool to name for the gateway: its server's slug and the name that server gave it.
+pub struct NamedTool<'a> {
+    pub server_slug: &'a str,
+    pub upstream_name: &'a str,
+}
 
-    if candidate.len() <= 40 && !existing_names.contains(&candidate) {
+/// Names tools for the gateway (`^[a-z0-9_]{1,40}$`, unique). A tool keeps its own name while no other
+/// tool shares it, and tools sharing a name all get their server's slug in front: `<slug>__<tool>`.
+/// `taken` holds names that are already in use elsewhere.
+pub fn exposed_tool_names(tools: &[NamedTool<'_>], taken: &HashSet<String>) -> Vec<String> {
+    let own_names: Vec<String> = tools
+        .iter()
+        .map(|tool| sanitize_tool_segment(tool.upstream_name))
+        .collect();
+
+    let mut shared_by: HashMap<&str, usize> = HashMap::new();
+    for name in &own_names {
+        *shared_by.entry(name).or_default() += 1;
+    }
+
+    let mut used = taken.clone();
+    tools
+        .iter()
+        .zip(&own_names)
+        .map(|(tool, own_name)| {
+            let is_free =
+                shared_by[own_name.as_str()] == 1 && own_name.len() <= MAX_EXPOSED_NAME_LEN && !used.contains(own_name);
+            let name = if is_free {
+                own_name.clone()
+            } else {
+                generate_exposed_name(tool.server_slug, tool.upstream_name, &used)
+            };
+            used.insert(name.clone());
+            name
+        })
+        .collect()
+}
+
+/// Generates a deterministic, ≤40-char prefixed tool name (`<prefix>__<tool>`) that avoids collisions
+/// with `existing_names`.
+pub fn generate_exposed_name(tool_prefix: &str, upstream_name: &str, existing_names: &HashSet<String>) -> String {
+    let sanitized = sanitize_tool_segment(upstream_name);
+    let candidate = format!("{tool_prefix}__{sanitized}");
+
+    if candidate.len() <= MAX_EXPOSED_NAME_LEN && !existing_names.contains(&candidate) {
         return candidate;
     }
 
+    // A long server prefix gives way before the tool name does, because the tool name is what agents read...
+    if candidate.len() > MAX_EXPOSED_NAME_LEN {
+        let room = MAX_EXPOSED_NAME_LEN.saturating_sub(sanitized.len() + 2);
+        if let Some(shorter_prefix) = shorten_tool_prefix(tool_prefix, room) {
+            let shortened = format!("{shorter_prefix}__{sanitized}");
+            if !existing_names.contains(&shortened) {
+                return shortened;
+            }
+        }
+    }
+
     let mut hasher = Sha256::new();
-    hasher.update(server_slug.as_bytes());
+    hasher.update(tool_prefix.as_bytes());
     hasher.update(b"::");
     hasher.update(upstream_name.as_bytes());
     let digest = hasher.finalize();
     let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
 
-    let prefix: String = candidate.chars().take(33).collect();
-    let prefix = prefix.trim_end_matches('_');
+    let room = MAX_EXPOSED_NAME_LEN.saturating_sub(sanitized.len() + 2 + HASH_SUFFIX_LEN);
+    let hashed_prefix = shorten_tool_prefix(tool_prefix, room.max(CUT_NAME_PREFIX_LEN));
+    let hashed_candidate = format!("{}__{sanitized}", hashed_prefix.as_deref().unwrap_or(tool_prefix));
+    let head: String = hashed_candidate
+        .chars()
+        .take(MAX_EXPOSED_NAME_LEN - HASH_SUFFIX_LEN)
+        .collect();
+    let head = head.trim_end_matches('_');
 
     // Try deterministic 6-char hash first, then alternate slices if an astronomically rare collision occurs.
     for offset in (0..=56).step_by(2) {
         let suffix = &digest_hex[offset..offset + 6];
-        let hashed = format!("{prefix}_{suffix}");
+        let hashed = format!("{head}_{suffix}");
         if !existing_names.contains(&hashed) {
             return hashed;
         }
     }
 
-    format!("{prefix}_{}", &digest_hex[..6])
+    format!("{head}_{}", &digest_hex[..6])
+}
+
+/// Cuts a server prefix down to `max_len`, at a word boundary when that leaves enough to recognize it.
+fn shorten_tool_prefix(tool_prefix: &str, max_len: usize) -> Option<String> {
+    if tool_prefix.len() <= max_len {
+        return Some(tool_prefix.to_owned());
+    }
+    if max_len < MIN_TOOL_PREFIX_LEN || !tool_prefix.is_ascii() {
+        return None;
+    }
+
+    let cut = &tool_prefix[..max_len];
+    let whole_words = if tool_prefix.as_bytes()[max_len] == b'_' {
+        cut
+    } else {
+        cut.rfind('_').map_or("", |last_break| &cut[..last_break])
+    };
+    let shortened = if whole_words.len() >= MIN_TOOL_PREFIX_LEN {
+        whole_words
+    } else {
+        cut
+    };
+    let shortened = shortened.trim_end_matches('_');
+
+    // `custom__` and `mcp_manager__` are how the gateway recognizes its own tools...
+    let is_usable = shortened.len() >= MIN_TOOL_PREFIX_LEN && !RESERVED_SLUGS.contains(&shortened);
+    is_usable.then(|| shortened.to_owned())
 }
 
 pub fn is_valid_auth_mode(mode: &str) -> bool {

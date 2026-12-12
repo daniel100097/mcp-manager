@@ -35,10 +35,10 @@ pub use machine::{
 pub use mcp_server::{
     AUTH_MODE_BEARER_TOKEN, AUTH_MODE_CUSTOM_HEADER, AUTH_MODE_NONE, AUTH_MODE_OAUTH2, AUTH_MODE_QUERY_PARAM,
     AuthInjectionConfig, LocalServerConfig, McpServer, McpServerFactory, McpServerPolicy, McpTool, McpToolFactory,
-    McpToolPolicy, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_ENABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY, OAuthServerConfig,
-    SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING, TRANSPORT_LOCAL_STDIO,
-    TRANSPORT_STREAMABLE_HTTP, generate_exposed_name, is_valid_auth_mode, is_valid_new_tools_mode,
-    normalize_server_slug,
+    McpToolPolicy, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_ENABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY, NamedTool,
+    OAuthServerConfig, SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING,
+    TRANSPORT_LOCAL_STDIO, TRANSPORT_STREAMABLE_HTTP, exposed_tool_names, generate_exposed_name, is_valid_auth_mode,
+    is_valid_new_tools_mode, normalize_server_slug,
 };
 pub use project::{Project, ProjectFactory, ProjectPolicy, normalize_project_key};
 pub use staged_upload::{

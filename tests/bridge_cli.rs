@@ -104,7 +104,7 @@ async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: A
 
     let tools = bridge.tools().await.expect("tools listed");
     assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0].name, "echo__echo");
+    assert_eq!(tools[0].name, "echo");
     assert!(json!(tools[0]).get("_meta").is_none());
 
     let broken = McpServer::find_or_fail(broken.id).await?;
@@ -117,17 +117,16 @@ async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: A
     );
 
     let result = bridge
-        .call(CallToolRequestParams::new("echo__echo"))
+        .call(CallToolRequestParams::new("echo"))
         .await
         .expect("tool called");
     assert_eq!(text_of(&result), "hello from the vault");
 
     let mut recorded = None;
     for _ in 0..100 {
-        recorded = ActivityLog::first_where(
-            ActivityLog::tool_name.eq("echo__echo") & ActivityLog::status.eq(ACTIVITY_STATUS_OK),
-        )
-        .await?;
+        recorded =
+            ActivityLog::first_where(ActivityLog::tool_name.eq("echo") & ActivityLog::status.eq(ACTIVITY_STATUS_OK))
+                .await?;
         if recorded.is_some() {
             break;
         }
@@ -138,23 +137,21 @@ async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: A
     assert_eq!(recorded.agent_slug.as_deref(), Some("codex"));
     assert_eq!(recorded.machine_id, Some(machine.id as i64));
 
-    let mut echo = McpTool::first_where(McpTool::exposed_name.eq("echo__echo"))
+    let mut echo = McpTool::first_where(McpTool::exposed_name.eq("echo"))
         .await?
         .expect("tool synced");
     update!(echo { is_enabled: false }).await?;
 
     let denied = bridge
-        .call(CallToolRequestParams::new("echo__echo"))
+        .call(CallToolRequestParams::new("echo"))
         .await
         .expect("denial is a tool result");
     assert_eq!(denied.is_error, Some(true));
-    assert_eq!(text_of(&denied), "Tool `echo__echo` is disabled by policy.");
+    assert_eq!(text_of(&denied), "Tool `echo` is disabled by policy.");
     assert!(
-        ActivityLog::first_where(
-            ActivityLog::tool_name.eq("echo__echo") & ActivityLog::status.eq(ACTIVITY_STATUS_DENIED)
-        )
-        .await?
-        .is_some()
+        ActivityLog::first_where(ActivityLog::tool_name.eq("echo") & ActivityLog::status.eq(ACTIVITY_STATUS_DENIED))
+            .await?
+            .is_some()
     );
 
     Ok(())
@@ -184,7 +181,7 @@ async fn bridge_passes_local_only_tools_through_without_telling_the_remote(app: 
         }),
     })
     .await?;
-    // A supervised server with the same tool proves both kinds live side by side under distinct names.
+    // A supervised server has a tool of the same name, so the local-only one is told apart by its prefix.
     assign_local_server(&user, &machine, "echo", ECHO_SERVER).await?;
 
     let url = serve(&app).await;
@@ -197,7 +194,7 @@ async fn bridge_passes_local_only_tools_through_without_telling_the_remote(app: 
 
     let tools = bridge.tools().await.expect("tools listed");
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names, ["echo__echo", "vault__echo"]);
+    assert_eq!(names, ["echo", "vault__echo"]);
 
     let result = bridge
         .call(CallToolRequestParams::new("vault__echo"))
@@ -241,7 +238,7 @@ async fn bridge_passes_local_only_tools_through_without_telling_the_remote(app: 
         .iter()
         .map(|tool| tool.name.to_string())
         .collect();
-    assert_eq!(names, ["echo__echo"]);
+    assert_eq!(names, ["echo"]);
 
     Ok(())
 }

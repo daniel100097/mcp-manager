@@ -514,7 +514,7 @@ export default function McpServersShow({
             {isLocalOnly && (
                 <Card
                     title="Tools stay on the machine"
-                    description="This server is local only. The bridge starts it on assigned machines and passes its tools straight to the agent, named with this server's slug as prefix."
+                    description="This server is local only. The bridge starts it on assigned machines and passes its tools straight to the agent under their own names."
                 >
                     <p className="px-5 pb-5 text-[13px] text-zinc-500">
                         Nothing about its tools or calls is sent here, so there are no per-tool toggles and no activity
@@ -576,7 +576,7 @@ export default function McpServersShow({
                 ) : (
                     <div className="divide-y divide-black/[0.06]">
                         {filteredTools.map((tool) => {
-                            const showUpstreamName = tool.exposed_name !== `${server.slug}__${tool.upstream_name}`;
+                            const showUpstreamName = tool.exposed_name !== tool.upstream_name;
                             return (
                                 <div
                                     key={tool.id}
