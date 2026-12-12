@@ -6,7 +6,7 @@ use crate::config::services::{OidcConfig, PlatformConfig};
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
-use crate::services::audit;
+use crate::services::{audit, staged_uploads};
 use crate::social::OidcSso;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
@@ -56,6 +56,12 @@ pub fn configure() -> ApplicationBuilder {
             ticks
                 .every(1.hours(), audit::prune_activity_logs_tick)
                 .name("prune-activity-logs")
+                .immediately()
+                .when(|host| host.is_server());
+
+            ticks
+                .every(5.minutes(), staged_uploads::cleanup_staged_uploads_tick)
+                .name("cleanup-staged-uploads")
                 .immediately()
                 .when(|host| host.is_server());
         })

@@ -2,7 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::models::{Machine, McpServer, Project, User};
+use crate::models::{CustomTool, Machine, McpServer, Project, User};
 
 pub struct HandleInertiaRequests;
 
@@ -15,6 +15,10 @@ impl inertia::Middleware for HandleInertiaRequests {
             let projects_count = Project::query().filter(Project::user_id.eq(user.id)).count().await?;
             let mcp_servers_count = McpServer::query()
                 .filter(McpServer::user_id.eq(user.id))
+                .count()
+                .await?;
+            let custom_tools_count = CustomTool::query()
+                .filter(CustomTool::user_id.eq(user.id))
                 .count()
                 .await?;
 
@@ -31,7 +35,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                     "machines": machines_count,
                     "projects": projects_count,
                     "mcp_servers": mcp_servers_count,
-                    "custom_tools": 0,
+                    "custom_tools": custom_tools_count,
                 })),
             )
         } else {

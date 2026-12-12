@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::Sometimes;
 
 use crate::models::{
-    Machine, MachinePolicy, MachineToken, McpAssignment, McpServer, McpTool, Project, ToolOverride, User,
+    CustomTool, Machine, MachinePolicy, MachineToken, McpAssignment, McpServer, McpTool, Project, ToolOverride, User,
     normalize_agent_slug, slugify_machine,
 };
 use crate::services::policy::{self, PolicyInput};
@@ -106,6 +106,12 @@ pub async fn show(
         .get()
         .await?;
 
+    let custom_tools = CustomTool::query()
+        .filter(CustomTool::user_id.eq(user.id))
+        .order_by(CustomTool::name.asc())
+        .get()
+        .await?;
+
     let mcp_tools = McpTool::query()
         .filter(McpTool::user_id.eq(user.id) & McpTool::is_removed_upstream.eq(false))
         .order_by(McpTool::exposed_name.asc())
@@ -139,6 +145,7 @@ pub async fn show(
             projects,
             assignments,
             mcp_servers,
+            custom_tools,
             mcp_tools,
             tool_overrides,
             effective_tools,

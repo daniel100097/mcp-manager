@@ -72,7 +72,6 @@ export default function AppLayout({
             href: '/custom-tools',
             label: 'Custom Tools',
             icon: <Code2 className="size-4" />,
-            disabled: true,
         },
         {
             href: '/credentials',

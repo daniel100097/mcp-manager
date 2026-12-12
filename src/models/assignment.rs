@@ -4,7 +4,7 @@ use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Machine, McpServer, McpTool, Project, User, normalize_agent_slug};
+use crate::models::{CustomTool, Machine, McpServer, McpTool, Project, User, normalize_agent_slug};
 
 pub const AGENT_FILTER_ALL: &str = "all";
 pub const AGENT_FILTER_ALLOW_ONLY: &str = "allow_only";
@@ -42,6 +42,8 @@ pub struct McpAssignment {
     pub user: BelongsTo<User>,
     #[belongs_to]
     pub mcp_server: BelongsTo<Option<McpServer>>,
+    #[belongs_to]
+    pub custom_tool: BelongsTo<Option<CustomTool>>,
     #[belongs_to]
     pub machine: BelongsTo<Option<Machine>>,
     #[belongs_to]

@@ -8,8 +8,8 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::models::{
-    CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, CredentialPolicy, HostAllowlist, McpServer, User,
-    normalize_allowed_hosts, slugify_credential,
+    CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, CredentialPolicy, CustomTool, CustomToolCredential,
+    HostAllowlist, McpServer, User, normalize_allowed_hosts, slugify_credential,
 };
 use crate::services::upstream_mcp;
 
@@ -58,6 +58,27 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "id": server.id,
                 "name": server.name,
                 "slug": server.slug,
+                "kind": "mcp_server",
+            }));
+        }
+    }
+
+    let custom_tools = CustomTool::query()
+        .filter(CustomTool::user_id.eq(user.id))
+        .get()
+        .await?;
+    let custom_tool_map: HashMap<u64, CustomTool> = custom_tools.into_iter().map(|t| (t.id, t)).collect();
+    let custom_bindings = CustomToolCredential::query()
+        .filter(CustomToolCredential::user_id.eq(user.id))
+        .get()
+        .await?;
+    for binding in custom_bindings {
+        if let Some(tool) = custom_tool_map.get(&binding.custom_tool_id) {
+            server_refs.entry(binding.credential_id).or_default().push(json!({
+                "id": tool.id,
+                "name": format!("{} (custom)", tool.name),
+                "slug": tool.exposed_name,
+                "kind": "custom_tool",
             }));
         }
     }
@@ -180,6 +201,30 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, credential: Crede
             credential => format!(
                 "Cannot delete credential while it is used by MCP server(s): {}.",
                 names.join(", ")
+            )
+        );
+    }
+
+    let custom_bindings = CustomToolCredential::query()
+        .filter(CustomToolCredential::user_id.eq(user.id) & CustomToolCredential::credential_id.eq(credential.id))
+        .get()
+        .await?;
+    if !custom_bindings.is_empty() {
+        let mut tool_names = Vec::new();
+        for binding in custom_bindings {
+            if let Some(tool) =
+                CustomTool::first_where(CustomTool::id.eq(binding.custom_tool_id) & CustomTool::user_id.eq(user.id))
+                    .await?
+            {
+                tool_names.push(tool.name);
+            }
+        }
+        tool_names.sort();
+        tool_names.dedup();
+        invalid!(
+            credential => format!(
+                "Cannot delete credential while it is bound to custom tool(s): {}.",
+                tool_names.join(", ")
             )
         );
     }

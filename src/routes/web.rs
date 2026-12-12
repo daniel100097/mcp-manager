@@ -1,11 +1,11 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{Throttle, Timeout};
+use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    activity_logs, auth, credentials, dashboard, gateway_pauses, machine_connections, machine_tokens, machines,
-    mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings, tool_executions,
-    tool_overrides,
+    activity_logs, auth, credentials, custom_tools, dashboard, gateway_pauses, machine_connections, machine_tokens,
+    machines, mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings,
+    staged_uploads, tool_executions, tool_overrides,
 };
 
 pub fn routes(route: &mut Router) {
@@ -70,6 +70,13 @@ pub fn routes(route: &mut Router) {
         route.put("/tool-overrides", tool_overrides::upsert);
         route.delete("/tool-overrides", tool_overrides::destroy);
 
+        route.get("/custom-tools", custom_tools::index);
+        route.get("/custom-tools/create", custom_tools::create);
+        route.post("/custom-tools", custom_tools::store);
+        route.get("/custom-tools/{custom_tool}", custom_tools::edit);
+        route.patch("/custom-tools/{custom_tool}", custom_tools::update);
+        route.delete("/custom-tools/{custom_tool}", custom_tools::destroy);
+
         route.get("/activity", activity_logs::index);
         route.get("/activity/{activity_log}", activity_logs::show);
 
@@ -77,6 +84,11 @@ pub fn routes(route: &mut Router) {
             .post("/tool-executions", tool_executions::store)
             .middleware(Throttle::per_minute(60).bucket("tool-executions"))
             .middleware(Timeout::after(90.seconds()));
+        route
+            .post("/tool-executions/uploads", staged_uploads::store_web)
+            .middleware(Throttle::per_minute(30).bucket("staged-uploads"))
+            .middleware(LimitUploads::megabytes(50))
+            .middleware(Timeout::after(5.minutes()));
 
         route.get("/settings/profile", settings::profile::show);
         route.patch("/settings/profile", settings::profile::update);

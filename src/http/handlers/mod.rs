@@ -1,6 +1,7 @@
 pub mod activity_logs;
 pub mod auth;
 pub mod credentials;
+pub mod custom_tools;
 pub mod dashboard;
 pub mod gateway_pauses;
 pub mod machine_connections;
@@ -14,6 +15,7 @@ pub mod mcp_servers;
 pub mod mcp_tools;
 pub mod projects;
 pub mod settings;
+pub mod staged_uploads;
 pub mod tool_executions;
 pub mod tool_overrides;
 pub mod welcome;

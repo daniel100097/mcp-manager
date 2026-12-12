@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::models::{McpAssignment, McpServer, McpTool, ToolOverride};
+use crate::models::{CustomTool, McpAssignment, McpServer, McpTool, ToolOverride, extract_upload_fields};
 
 #[derive(Debug, Clone)]
 pub struct PolicyInput {
@@ -16,8 +16,9 @@ pub struct PolicyInput {
 #[derive(Debug, Clone, Serialize)]
 pub struct EffectiveTool {
     pub target_kind: String,
-    pub mcp_tool_id: u64,
-    pub mcp_server_id: u64,
+    pub mcp_tool_id: Option<u64>,
+    pub mcp_server_id: Option<u64>,
+    pub custom_tool_id: Option<u64>,
     pub server_name: String,
     pub server_slug: String,
     pub upstream_name: String,
@@ -25,13 +26,14 @@ pub struct EffectiveTool {
     pub raw_definition: Value,
     pub description: Option<String>,
     pub input_schema: Value,
+    pub upload_fields: Vec<String>,
     pub source_scope: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedToolCall {
-    pub server: McpServer,
-    pub tool: McpTool,
+pub enum ResolvedToolCall {
+    Upstream { server: Box<McpServer>, tool: Box<McpTool> },
+    Custom { tool: Box<CustomTool> },
 }
 
 #[derive(Debug, Clone)]
@@ -49,10 +51,10 @@ impl PolicyDenial {
             Self::NotFound => "Tool not found or not available in this context.".to_owned(),
             Self::ServerDisabled(slug) => format!("MCP server `{slug}` is currently disabled."),
             Self::NotAssigned(slug) => {
-                format!("MCP server `{slug}` is not assigned to this machine or project.")
+                format!("`{slug}` is not assigned to this machine or project.")
             }
             Self::AgentFiltered(agent) => {
-                format!("Agent `{agent}` is not permitted to use this MCP server.")
+                format!("Agent `{agent}` is not permitted to use this tool.")
             }
             Self::ToolDisabled(name) => format!("Tool `{name}` is disabled by policy."),
         }
@@ -61,56 +63,49 @@ impl PolicyDenial {
 
 /// Evaluates SPEC §7 effective toolset for `(user_id, machine_id, project_id, agent_slug)`.
 pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec<EffectiveTool>> {
+    let assignments = McpAssignment::query()
+        .filter(McpAssignment::user_id.eq(input.user_id))
+        .get()
+        .await?;
+
+    let mut machine_server_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
+    let mut project_server_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
+    let mut machine_custom_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
+    let mut project_custom_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
+
+    for assignment in &assignments {
+        if let Some(server_id) = assignment.mcp_server_id {
+            if assignment.machine_id == Some(input.machine_id) {
+                machine_server_assignments.insert(server_id, assignment);
+            }
+            if input.project_id.is_some() && assignment.project_id == input.project_id {
+                project_server_assignments.insert(server_id, assignment);
+            }
+        } else if let Some(custom_id) = assignment.custom_tool_id {
+            if assignment.machine_id == Some(input.machine_id) {
+                machine_custom_assignments.insert(custom_id, assignment);
+            }
+            if input.project_id.is_some() && assignment.project_id == input.project_id {
+                project_custom_assignments.insert(custom_id, assignment);
+            }
+        }
+    }
+
+    let mut effective = Vec::new();
+
+    // 1. Resolve upstream MCP server tools
     let servers = McpServer::query()
         .filter(McpServer::user_id.eq(input.user_id) & McpServer::is_enabled.eq(true))
         .order_by(McpServer::slug.asc())
         .get()
         .await?;
 
-    if servers.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let assignments = McpAssignment::query()
-        .filter(McpAssignment::user_id.eq(input.user_id) & !McpAssignment::mcp_server_id.is_null())
-        .get()
-        .await?;
-
-    let mut machine_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
-    let mut project_assignments: HashMap<u64, &McpAssignment> = HashMap::new();
-
-    for assignment in &assignments {
-        let Some(server_id) = assignment.mcp_server_id else {
-            continue;
-        };
-        if assignment.machine_id == Some(input.machine_id) {
-            machine_assignments.insert(server_id, assignment);
-        }
-        if input.project_id.is_some() && assignment.project_id == input.project_id {
-            project_assignments.insert(server_id, assignment);
-        }
-    }
-
-    // Resolve active servers & which scope granted them.
     let mut active_servers: HashMap<u64, (&McpServer, &'static str)> = HashMap::new();
     for server in &servers {
-        let resolved_scope: Option<(&McpAssignment, &'static str)> =
-            if let Some(proj_assignment) = project_assignments.get(&server.id).copied() {
-                if !proj_assignment.is_enabled {
-                    // Explicit project-level suppression overrides any machine-wide assignment.
-                    None
-                } else {
-                    Some((proj_assignment, "project"))
-                }
-            } else if let Some(mach_assignment) = machine_assignments.get(&server.id).copied() {
-                if mach_assignment.is_enabled {
-                    Some((mach_assignment, "machine"))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+        let resolved_scope = resolve_scope(
+            project_server_assignments.get(&server.id).copied(),
+            machine_server_assignments.get(&server.id).copied(),
+        );
 
         if let Some((assignment, scope_label)) = resolved_scope
             && assignment.allows_agent(&input.agent_slug)
@@ -119,67 +114,117 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
         }
     }
 
-    if active_servers.is_empty() {
-        return Ok(Vec::new());
+    if !active_servers.is_empty() {
+        let overrides = ToolOverride::query()
+            .filter(ToolOverride::user_id.eq(input.user_id))
+            .get()
+            .await?;
+
+        let mut machine_overrides: HashMap<u64, bool> = HashMap::new();
+        let mut project_overrides: HashMap<u64, bool> = HashMap::new();
+
+        for ov in overrides {
+            if ov.machine_id == Some(input.machine_id) {
+                machine_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
+            }
+            if input.project_id.is_some() && ov.project_id == input.project_id {
+                project_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
+            }
+        }
+
+        let tools = McpTool::query()
+            .filter(McpTool::user_id.eq(input.user_id) & McpTool::is_removed_upstream.eq(false))
+            .order_by(McpTool::exposed_name.asc())
+            .get()
+            .await?;
+
+        for tool in tools {
+            let Some((server, scope_label)) = active_servers.get(&tool.mcp_server_id) else {
+                continue;
+            };
+
+            // Per-tool override precedence: Project override > Machine override > Server default.
+            let is_enabled = project_overrides
+                .get(&tool.id)
+                .copied()
+                .or_else(|| machine_overrides.get(&tool.id).copied())
+                .unwrap_or(tool.is_enabled);
+
+            if !is_enabled {
+                continue;
+            }
+
+            let description = tool.description().map(ToOwned::to_owned);
+            let input_schema = tool.input_schema();
+            effective.push(EffectiveTool {
+                target_kind: "mcp_server".to_owned(),
+                mcp_tool_id: Some(tool.id),
+                mcp_server_id: Some(server.id),
+                custom_tool_id: None,
+                server_name: server.name.clone(),
+                server_slug: server.slug.clone(),
+                upstream_name: tool.upstream_name,
+                exposed_name: tool.exposed_name,
+                raw_definition: tool.raw_definition,
+                description,
+                input_schema,
+                upload_fields: Vec::new(),
+                source_scope: (*scope_label).to_owned(),
+            });
+        }
     }
 
-    let overrides = ToolOverride::query()
-        .filter(ToolOverride::user_id.eq(input.user_id))
+    // 2. Resolve custom JS tools
+    let custom_tools = CustomTool::query()
+        .filter(CustomTool::user_id.eq(input.user_id) & CustomTool::is_enabled.eq(true))
+        .order_by(CustomTool::exposed_name.asc())
         .get()
         .await?;
 
-    let mut machine_overrides: HashMap<u64, bool> = HashMap::new();
-    let mut project_overrides: HashMap<u64, bool> = HashMap::new();
+    for tool in custom_tools {
+        let resolved_scope = resolve_scope(
+            project_custom_assignments.get(&tool.id).copied(),
+            machine_custom_assignments.get(&tool.id).copied(),
+        );
 
-    for ov in overrides {
-        if ov.machine_id == Some(input.machine_id) {
-            machine_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
-        }
-        if input.project_id.is_some() && ov.project_id == input.project_id {
-            project_overrides.insert(ov.mcp_tool_id, ov.is_enabled);
-        }
-    }
-
-    let tools = McpTool::query()
-        .filter(McpTool::user_id.eq(input.user_id) & McpTool::is_removed_upstream.eq(false))
-        .order_by(McpTool::exposed_name.asc())
-        .get()
-        .await?;
-
-    let mut effective = Vec::new();
-    for tool in tools {
-        let Some((server, scope_label)) = active_servers.get(&tool.mcp_server_id) else {
+        let Some((assignment, scope_label)) = resolved_scope else {
             continue;
         };
-
-        // Per-tool override precedence: Project override > Machine override > Server default.
-        let is_enabled = project_overrides
-            .get(&tool.id)
-            .copied()
-            .or_else(|| machine_overrides.get(&tool.id).copied())
-            .unwrap_or(tool.is_enabled);
-
-        if !is_enabled {
+        if !assignment.allows_agent(&input.agent_slug) {
             continue;
         }
 
-        let description = tool.description().map(ToOwned::to_owned);
-        let input_schema = tool.input_schema();
+        let upload_fields = extract_upload_fields(&tool.input_schema);
+        let wire_schema = tool.wire_input_schema();
+        let mut raw_def = json!({
+            "name": tool.exposed_name,
+            "description": tool.description,
+            "inputSchema": wire_schema,
+        });
+        if !upload_fields.is_empty() {
+            raw_def["_meta"] = json!({
+                "io.mcp-manager/uploadFields": upload_fields,
+            });
+        }
+
         effective.push(EffectiveTool {
-            target_kind: "mcp_server".to_owned(),
-            mcp_tool_id: tool.id,
-            mcp_server_id: server.id,
-            server_name: server.name.clone(),
-            server_slug: server.slug.clone(),
-            upstream_name: tool.upstream_name,
-            exposed_name: tool.exposed_name,
-            raw_definition: tool.raw_definition,
-            description,
-            input_schema,
-            source_scope: (*scope_label).to_owned(),
+            target_kind: "custom_tool".to_owned(),
+            mcp_tool_id: None,
+            mcp_server_id: None,
+            custom_tool_id: Some(tool.id),
+            server_name: "Custom Tool".to_owned(),
+            server_slug: "custom".to_owned(),
+            upstream_name: tool.slug.clone(),
+            exposed_name: tool.exposed_name.clone(),
+            raw_definition: raw_def,
+            description: Some(tool.description.clone()),
+            input_schema: tool.input_schema.clone(),
+            upload_fields,
+            source_scope: scope_label.to_owned(),
         });
     }
 
+    effective.sort_by(|a, b| a.exposed_name.cmp(&b.exposed_name));
     Ok(effective)
 }
 
@@ -188,6 +233,49 @@ pub async fn authorize_tool_call(
     input: &PolicyInput,
     exposed_name: &str,
 ) -> laravel::Result<Result<ResolvedToolCall, PolicyDenial>> {
+    if exposed_name.starts_with("custom__") {
+        let Some(tool) =
+            CustomTool::first_where(CustomTool::user_id.eq(input.user_id) & CustomTool::exposed_name.eq(exposed_name))
+                .await?
+        else {
+            return Ok(Err(PolicyDenial::NotFound));
+        };
+
+        if !tool.is_enabled {
+            return Ok(Err(PolicyDenial::ToolDisabled(tool.exposed_name)));
+        }
+
+        let project_assignment = match input.project_id {
+            Some(project_id) => {
+                McpAssignment::first_where(
+                    McpAssignment::user_id.eq(input.user_id)
+                        & McpAssignment::project_id.eq(project_id)
+                        & McpAssignment::custom_tool_id.eq(tool.id),
+                )
+                .await?
+            }
+            None => None,
+        };
+
+        let machine_assignment = McpAssignment::first_where(
+            McpAssignment::user_id.eq(input.user_id)
+                & McpAssignment::machine_id.eq(input.machine_id)
+                & McpAssignment::custom_tool_id.eq(tool.id),
+        )
+        .await?;
+
+        let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref())
+        else {
+            return Ok(Err(PolicyDenial::NotAssigned(tool.exposed_name)));
+        };
+
+        if !active_assignment.allows_agent(&input.agent_slug) {
+            return Ok(Err(PolicyDenial::AgentFiltered(input.agent_slug.clone())));
+        }
+
+        return Ok(Ok(ResolvedToolCall::Custom { tool: Box::new(tool) }));
+    }
+
     let Some(tool) = McpTool::first_where(
         McpTool::user_id.eq(input.user_id)
             & McpTool::exposed_name.eq(exposed_name)
@@ -227,17 +315,7 @@ pub async fn authorize_tool_call(
     )
     .await?;
 
-    let active_assignment = if let Some(proj) = project_assignment {
-        if !proj.is_enabled {
-            return Ok(Err(PolicyDenial::NotAssigned(server.slug)));
-        }
-        proj
-    } else if let Some(mach) = machine_assignment {
-        if !mach.is_enabled {
-            return Ok(Err(PolicyDenial::NotAssigned(server.slug)));
-        }
-        mach
-    } else {
+    let Some((active_assignment, _)) = resolve_scope(project_assignment.as_ref(), machine_assignment.as_ref()) else {
         return Ok(Err(PolicyDenial::NotAssigned(server.slug)));
     };
 
@@ -270,5 +348,26 @@ pub async fn authorize_tool_call(
         return Ok(Err(PolicyDenial::ToolDisabled(tool.exposed_name)));
     }
 
-    Ok(Ok(ResolvedToolCall { server, tool }))
+    Ok(Ok(ResolvedToolCall::Upstream {
+        server: Box::new(server),
+        tool: Box::new(tool),
+    }))
+}
+
+fn resolve_scope<'a>(
+    project_assignment: Option<&'a McpAssignment>,
+    machine_assignment: Option<&'a McpAssignment>,
+) -> Option<(&'a McpAssignment, &'static str)> {
+    if let Some(proj) = project_assignment {
+        if !proj.is_enabled {
+            // Explicit project-level suppression overrides any machine-wide assignment.
+            None
+        } else {
+            Some((proj, "project"))
+        }
+    } else if let Some(mach) = machine_assignment {
+        if mach.is_enabled { Some((mach, "machine")) } else { None }
+    } else {
+        None
+    }
 }

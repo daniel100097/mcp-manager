@@ -1,4 +1,4 @@
-import { Play, X } from 'lucide-react';
+import { Play, Upload, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { ToolExecutionResult } from '../types';
 import { Badge, Button, Input, Select, Textarea } from './ui';
@@ -18,6 +18,7 @@ interface SchemaProperty {
     enumValues?: string[];
     required: boolean;
     defaultValue?: unknown;
+    isUpload: boolean;
 }
 
 function getXsrfToken(): string {
@@ -60,6 +61,7 @@ function extractFlatProperties(schema: Record<string, unknown>): SchemaProperty[
             enumValues: enumValues && enumValues.length > 0 ? enumValues : undefined,
             required: requiredSet.has(name),
             defaultValue: def.default,
+            isUpload: def['x-mcp-upload'] === true,
         });
     }
 
@@ -83,6 +85,8 @@ export default function ToolTesterDrawer({
     const [formValues, setFormValues] = useState<Record<string, unknown>>({});
     const [rawJson, setRawJson] = useState('{}');
     const [running, setRunning] = useState(false);
+    const [uploadingField, setUploadingField] = useState<string | null>(null);
+    const [uploadedMeta, setUploadedMeta] = useState<Record<string, { filename: string; size_bytes: number }>>({});
     const [result, setResult] = useState<ToolExecutionResult | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -101,11 +105,49 @@ export default function ToolTesterDrawer({
         setFormValues(initial);
         setRawJson(JSON.stringify(initial, null, 2));
         setMode(hasFlatFields ? 'form' : 'json');
+        setUploadedMeta({});
         setResult(null);
         setError(null);
     }, [tool, fields, hasFlatFields]);
 
     if (!tool) return null;
+
+    const handleFileUpload = async (fieldName: string, file: File | null) => {
+        if (!file) return;
+        setUploadingField(fieldName);
+        setError(null);
+        try {
+            const fd = new FormData();
+            fd.append('file', file);
+            const resp = await fetch('/tool-executions/uploads', {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'X-XSRF-TOKEN': getXsrfToken(),
+                },
+                body: fd,
+            });
+            const data = (await resp.json().catch(() => null)) as
+                | { upload_id?: string; filename?: string; size_bytes?: number; error?: string; message?: string }
+                | null;
+            if (!resp.ok || !data?.upload_id) {
+                setError(data?.error || data?.message || `Upload failed with HTTP ${resp.status}`);
+                return;
+            }
+            setFormValues((prev) => ({ ...prev, [fieldName]: data.upload_id }));
+            setUploadedMeta((prev) => ({
+                ...prev,
+                [fieldName]: {
+                    filename: data.filename || file.name,
+                    size_bytes: data.size_bytes ?? file.size,
+                },
+            }));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'File upload failed');
+        } finally {
+            setUploadingField(null);
+        }
+    };
 
     const buildArgumentsJson = (): string => {
         if (mode === 'json') {
@@ -274,7 +316,47 @@ export default function ToolTesterDrawer({
                                             {field.description}
                                         </p>
                                     )}
-                                    {field.type === 'boolean' ? (
+                                    {field.isUpload ? (
+                                        <div className="flex flex-col gap-2 rounded-xl border border-black/[0.08] bg-[#f7f7f8] p-3">
+                                            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-zinc-700">
+                                                <Upload className="size-3.5 text-zinc-500" />
+                                                <span>
+                                                    {uploadingField === field.name
+                                                        ? 'Uploading file…'
+                                                        : 'Choose file to stage (max 50 MB)'}
+                                                </span>
+                                                <input
+                                                    type="file"
+                                                    disabled={uploadingField !== null}
+                                                    onChange={(e) =>
+                                                        handleFileUpload(
+                                                            field.name,
+                                                            e.target.files?.[0] ?? null,
+                                                        )
+                                                    }
+                                                    className="sr-only"
+                                                />
+                                            </label>
+                                            {uploadedMeta[field.name] && (
+                                                <div className="text-[11px] text-emerald-700">
+                                                    Staged {uploadedMeta[field.name].filename} (
+                                                    {(uploadedMeta[field.name].size_bytes / 1024).toFixed(1)} KB)
+                                                </div>
+                                            )}
+                                            <Input
+                                                type="text"
+                                                placeholder="upl_… (or choose a file above)"
+                                                value={String(formValues[field.name] ?? '')}
+                                                onChange={(e) =>
+                                                    setFormValues((prev) => ({
+                                                        ...prev,
+                                                        [field.name]: e.target.value,
+                                                    }))
+                                                }
+                                                className="font-mono text-xs"
+                                            />
+                                        </div>
+                                    ) : field.type === 'boolean' ? (
                                         <label className="inline-flex items-center gap-2 text-[13px] text-zinc-700">
                                             <input
                                                 type="checkbox"

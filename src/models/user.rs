@@ -3,7 +3,7 @@ use laravel::hash::PasswordHash;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Credential, Machine, McpServer, Project};
+use crate::models::{Credential, CustomTool, Machine, McpServer, Project};
 
 #[model]
 #[derive(Authenticatable)]
@@ -31,6 +31,8 @@ pub struct User {
     pub credentials: HasMany<Credential>,
     #[has_many]
     pub mcp_servers: HasMany<McpServer>,
+    #[has_many]
+    pub custom_tools: HasMany<CustomTool>,
 }
 
 impl User {

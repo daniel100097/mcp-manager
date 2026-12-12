@@ -3,8 +3,9 @@ use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::actions::tool_executions::{ToolExecutionError, execute_upstream_tool};
-use crate::models::{McpTool, McpToolPolicy, User};
+use crate::actions::tool_executions::{ToolExecutionError, execute_custom_tool_action, execute_upstream_tool};
+use crate::models::{CustomTool, CustomToolPolicy, McpTool, McpToolPolicy, User};
+use crate::services::js_runtime::JsToolError;
 
 #[derive(Debug, Deserialize)]
 struct ExecuteToolPayload {
@@ -39,20 +40,18 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
 
             match execute_upstream_tool(&tool, &payload.arguments_json).await? {
                 Ok(output) => Ok(Response::new(Json(output))),
-                Err(err) => {
-                    let status = match &err {
-                        ToolExecutionError::InvalidJson(_)
-                        | ToolExecutionError::ArgumentsMustBeObject
-                        | ToolExecutionError::SchemaValidation(_) => StatusCode::UNPROCESSABLE_ENTITY,
-                        ToolExecutionError::ToolRemovedUpstream | ToolExecutionError::ServerDisabled => {
-                            StatusCode::CONFLICT
-                        }
-                        ToolExecutionError::ServerNotFound => StatusCode::NOT_FOUND,
-                        ToolExecutionError::Upstream(up) if up.is_auth_required() => StatusCode::UNAUTHORIZED,
-                        ToolExecutionError::Upstream(_) => StatusCode::BAD_GATEWAY,
-                    };
-                    Ok(Response::new((status, Json(json!({ "error": err.to_string() })))))
-                }
+                Err(err) => Ok(map_execution_error(err)),
+            }
+        }
+        "custom_tool" => {
+            let Some(tool) = CustomTool::find(payload.target_id).await? else {
+                return Err(laravel::abort(404));
+            };
+            user.authorize(CustomToolPolicy::view, &tool).await?;
+
+            match execute_custom_tool_action(&tool, &payload.arguments_json).await? {
+                Ok(output) => Ok(Response::new(Json(output))),
+                Err(err) => Ok(map_execution_error(err)),
             }
         }
         other => Ok(Response::new((
@@ -62,4 +61,26 @@ pub async fn store(Authenticated(user): Authenticated<User>, request: Request) -
             })),
         ))),
     }
+}
+
+fn map_execution_error(err: ToolExecutionError) -> Response {
+    let status = match &err {
+        ToolExecutionError::InvalidJson(_)
+        | ToolExecutionError::ArgumentsMustBeObject
+        | ToolExecutionError::SchemaValidation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        ToolExecutionError::ToolRemovedUpstream
+        | ToolExecutionError::ServerDisabled
+        | ToolExecutionError::CustomToolDisabled => StatusCode::CONFLICT,
+        ToolExecutionError::ServerNotFound => StatusCode::NOT_FOUND,
+        ToolExecutionError::Upstream(up) if up.is_auth_required() => StatusCode::UNAUTHORIZED,
+        ToolExecutionError::Upstream(_) => StatusCode::BAD_GATEWAY,
+        ToolExecutionError::CustomTool(JsToolError::InvalidArguments(_) | JsToolError::ConfigError(_)) => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
+        ToolExecutionError::CustomTool(JsToolError::ConcurrencyLimit) => StatusCode::TOO_MANY_REQUESTS,
+        ToolExecutionError::CustomTool(JsToolError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
+        ToolExecutionError::CustomTool(JsToolError::Runtime(_)) => StatusCode::BAD_GATEWAY,
+        ToolExecutionError::CustomTool(JsToolError::Internal(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    Response::new((status, Json(json!({ "error": err.to_string() }))))
 }

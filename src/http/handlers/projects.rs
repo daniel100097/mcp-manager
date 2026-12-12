@@ -6,7 +6,7 @@ use laravel::validation::{Sometimes, invalid};
 
 use crate::http::handlers::machine_tokens::mcp_endpoint_url;
 use crate::models::{
-    Machine, MachineToken, McpAssignment, McpServer, McpTool, Project, ProjectPolicy, ToolOverride, User,
+    CustomTool, Machine, MachineToken, McpAssignment, McpServer, McpTool, Project, ProjectPolicy, ToolOverride, User,
     normalize_agent_slug, normalize_project_key,
 };
 use crate::services::policy::{self, PolicyInput};
@@ -105,6 +105,12 @@ pub async fn show(
         .get()
         .await?;
 
+    let custom_tools = CustomTool::query()
+        .filter(CustomTool::user_id.eq(user.id))
+        .order_by(CustomTool::name.asc())
+        .get()
+        .await?;
+
     let mcp_tools = McpTool::query()
         .filter(McpTool::user_id.eq(user.id) & McpTool::is_removed_upstream.eq(false))
         .order_by(McpTool::exposed_name.asc())
@@ -146,6 +152,7 @@ pub async fn show(
             machines,
             assignments,
             mcp_servers,
+            custom_tools,
             mcp_tools,
             tool_overrides,
             effective_tools,

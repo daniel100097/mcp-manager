@@ -183,16 +183,41 @@ export interface ToolOverride {
     is_enabled: boolean;
 }
 
+export interface CustomToolCredentialBinding {
+    id?: number;
+    alias: string;
+    credential_id: number;
+}
+
+export interface CustomTool {
+    id: number;
+    name: string;
+    slug: string;
+    exposed_name: string;
+    description: string;
+    input_schema: Record<string, unknown>;
+    code?: string;
+    allowed_hosts: string[];
+    timeout_ms: number;
+    memory_limit_mb: number;
+    is_enabled: boolean;
+    upload_fields?: string[];
+    credential_count?: number;
+    updated_at?: string;
+}
+
 export interface EffectiveTool {
     target_kind: 'mcp_server' | 'custom_tool' | string;
-    mcp_tool_id: number;
-    mcp_server_id: number;
+    mcp_tool_id: number | null;
+    mcp_server_id: number | null;
+    custom_tool_id: number | null;
     server_name: string;
     server_slug: string;
     upstream_name: string;
     exposed_name: string;
     description: string | null;
     input_schema: Record<string, unknown>;
+    upload_fields: string[];
     source_scope: 'machine' | 'project' | string;
 }
 

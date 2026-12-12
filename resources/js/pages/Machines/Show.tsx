@@ -14,6 +14,7 @@ import {
     formatRelativeTime,
 } from '../../components/ui';
 import type {
+    CustomTool,
     EffectiveTool,
     Machine,
     MachineToken,
@@ -30,6 +31,7 @@ interface Props {
     projects: Project[];
     assignments: McpAssignment[];
     mcp_servers: McpServer[];
+    custom_tools: CustomTool[];
     mcp_tools: McpTool[];
     tool_overrides: ToolOverride[];
     effective_tools: EffectiveTool[];
@@ -42,6 +44,7 @@ export default function MachinesShow({
     projects,
     assignments,
     mcp_servers,
+    custom_tools,
     mcp_tools,
     tool_overrides,
     effective_tools,
@@ -345,6 +348,7 @@ export default function MachinesShow({
                 scopeId={machine.id}
                 assignments={assignments}
                 mcpServers={mcp_servers}
+                customTools={custom_tools}
                 mcpTools={mcp_tools}
                 toolOverrides={tool_overrides}
                 effectiveTools={effective_tools}

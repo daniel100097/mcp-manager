@@ -1,9 +1,11 @@
 pub mod activity_log;
 pub mod assignment;
 pub mod credential;
+pub mod custom_tool;
 pub mod machine;
 pub mod mcp_server;
 pub mod project;
+pub mod staged_upload;
 pub mod user;
 
 pub use activity_log::{
@@ -22,6 +24,10 @@ pub use credential::{
     OAUTH_STATUS_EXPIRED, normalize_allowed_host, normalize_allowed_hosts, slugify_credential,
     url_matches_allowed_hosts,
 };
+pub use custom_tool::{
+    CustomTool, CustomToolCredential, CustomToolPolicy, extract_upload_fields, normalize_credential_alias,
+    normalize_custom_tool_slug, strip_upload_markers_for_wire,
+};
 pub use machine::{
     GeneratedToken, Machine, MachineFactory, MachinePolicy, MachineToken, MachineTokenPolicy, generate_machine_token,
     hash_token, normalize_agent_slug, slugify_machine,
@@ -34,4 +40,10 @@ pub use mcp_server::{
     generate_exposed_name, is_valid_auth_mode, is_valid_new_tools_mode, normalize_server_slug,
 };
 pub use project::{Project, ProjectFactory, ProjectPolicy, normalize_project_key};
+pub use staged_upload::{
+    GeneratedUploadTicket, MAX_GLOBAL_ACTIVE_UPLOAD_BYTES, MAX_MACHINE_PENDING_UPLOADS, MAX_SINGLE_UPLOAD_BYTES,
+    MAX_USER_ACTIVE_UPLOAD_BYTES, StagedUpload, UPLOAD_STATUS_CONSUMED, UPLOAD_STATUS_EXPIRED, UPLOAD_STATUS_PENDING,
+    UPLOAD_STATUS_UPLOADED, UPLOAD_STATUS_UPLOADING, generate_upload_public_id, generate_upload_ticket,
+    sanitize_mime_type, sanitize_upload_filename,
+};
 pub use user::{User, UserFactory, UserIdentity, UserIdentityPolicy};
