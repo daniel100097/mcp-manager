@@ -1,4 +1,4 @@
-use laravel::auth::{Auth, EmailVerification};
+use laravel::auth::Auth;
 use laravel::hash::{self, Password};
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
@@ -45,7 +45,6 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             "profile" => json!({
                 "name": user.name,
                 "email": user.email,
-                "email_verified_at": user.email_verified_at,
                 "has_password": user.has_password(),
             }),
             identities,
@@ -56,7 +55,6 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
 
 pub async fn update(
     Authenticated(mut user): Authenticated<User>,
-    verification: EmailVerification<User>,
     Valid(input): Valid<UpdateProfileInput>,
 ) -> laravel::Result<Redirect> {
     if input.email != user.email {
@@ -91,13 +89,11 @@ pub async fn update(
             email_verified_at: None::<laravel::time::Timestamp>,
         })
         .await?;
-
-        verification.send_link(&user).await?;
-        inertia::flash("toast", "Profile updated. Please verify your new email address.")?;
     } else {
         update!(user { name: &input.name }).await?;
-        inertia::flash("toast", "Profile updated.")?;
     }
+
+    inertia::flash("toast", "Profile updated.")?;
 
     Ok(Redirect::back())
 }

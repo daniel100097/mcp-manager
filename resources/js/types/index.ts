@@ -92,3 +92,73 @@ export interface UserIdentity {
     provider_email: string | null;
     created_at: string;
 }
+
+export interface CredentialReference {
+    id: number;
+    name: string;
+    slug: string;
+}
+
+export interface Credential {
+    id: number;
+    name: string;
+    slug: string;
+    kind: 'static_secret' | 'oauth2' | string;
+    allowed_hosts: string[];
+    oauth_status: string | null;
+    oauth_expires_at: string | null;
+    last_refreshed_at: string | null;
+    referenced_by?: CredentialReference[];
+    created_at?: string;
+}
+
+export interface AuthInjectionConfig {
+    header_name?: string | null;
+    scheme?: string | null;
+    query_param?: string | null;
+    extra_headers?: Record<string, string>;
+}
+
+export interface McpServer {
+    id: number;
+    user_id?: number;
+    name: string;
+    slug: string;
+    endpoint_url: string;
+    transport_mode?: string;
+    detected_protocol_version: string | null;
+    auth_mode: 'none' | 'bearer_token' | 'custom_header' | 'query_param' | 'oauth2' | string;
+    credential_id?: number | null;
+    auth_injection_config?: AuthInjectionConfig;
+    is_enabled: boolean;
+    default_new_tools_mode?: string;
+    sync_status: 'pending' | 'ok' | 'auth_required' | 'error' | string;
+    last_synced_at: string | null;
+    last_sync_error: string | null;
+    timeout_ms?: number;
+    tool_count?: number;
+    enabled_tool_count?: number;
+}
+
+export interface McpTool {
+    id: number;
+    mcp_server_id: number;
+    upstream_name: string;
+    exposed_name: string;
+    description: string | null;
+    input_schema: Record<string, unknown>;
+    read_only_hint: boolean;
+    is_enabled: boolean;
+    is_removed_upstream: boolean;
+    last_seen_at: string;
+}
+
+export interface ToolExecutionResult {
+    tool_name: string;
+    server_slug: string | null;
+    is_error: boolean;
+    duration_ms: number;
+    content: unknown;
+    structured_content: unknown | null;
+    console_output: string | null;
+}

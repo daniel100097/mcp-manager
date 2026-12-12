@@ -1,0 +1,323 @@
+use std::collections::{BTreeMap, HashSet};
+
+use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
+use laravel::db;
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::models::{Credential, User};
+
+pub const TRANSPORT_STREAMABLE_HTTP: &str = "streamable_http";
+
+pub const AUTH_MODE_NONE: &str = "none";
+pub const AUTH_MODE_BEARER_TOKEN: &str = "bearer_token";
+pub const AUTH_MODE_CUSTOM_HEADER: &str = "custom_header";
+pub const AUTH_MODE_QUERY_PARAM: &str = "query_param";
+pub const AUTH_MODE_OAUTH2: &str = "oauth2";
+
+pub const NEW_TOOLS_ENABLE_ALL: &str = "enable_all";
+pub const NEW_TOOLS_READ_ONLY_HINT_ONLY: &str = "read_only_hint_only";
+pub const NEW_TOOLS_DISABLE_ALL: &str = "disable_all";
+
+pub const SYNC_STATUS_PENDING: &str = "pending";
+pub const SYNC_STATUS_OK: &str = "ok";
+pub const SYNC_STATUS_AUTH_REQUIRED: &str = "auth_required";
+pub const SYNC_STATUS_ERROR: &str = "error";
+
+pub const RESERVED_SLUGS: &[&str] = &["custom", "mcp_manager"];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, db::Json)]
+pub struct AuthInjectionConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_name: Option<String>,
+    /// Auth scheme prefix without trailing whitespace (e.g. `"Bearer"`, `"Token"`, or `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_param: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, db::Json)]
+pub struct OAuthServerConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub use_client_metadata_doc: bool,
+}
+
+#[model]
+pub struct McpServer {
+    pub id: u64,
+    pub user_id: u64,
+    pub name: String,
+    pub slug: String,
+    pub endpoint_url: String,
+    #[default]
+    pub transport_mode: String,
+    pub detected_protocol_version: Option<String>,
+    #[default]
+    pub auth_mode: String,
+    pub credential_id: Option<u64>,
+    pub auth_injection_config: AuthInjectionConfig,
+    pub oauth_config: Option<OAuthServerConfig>,
+    #[serde(skip)]
+    pub oauth_client_secret: Option<Encrypted<String>>,
+    #[default]
+    pub is_enabled: bool,
+    #[default]
+    pub default_new_tools_mode: String,
+    #[default]
+    pub sync_status: String,
+    pub last_synced_at: Option<Timestamp>,
+    pub last_sync_error: Option<String>,
+    #[default]
+    pub timeout_ms: i32,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+    #[belongs_to]
+    pub credential: BelongsTo<Option<Credential>>,
+    #[has_many]
+    pub tools: HasMany<McpTool>,
+}
+
+pub struct McpServerPolicy;
+
+#[policy]
+impl McpServerPolicy {
+    pub fn view(user: &User, server: &McpServer) -> Access {
+        if user.id == server.user_id {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        }
+    }
+
+    pub fn update(user: &User, server: &McpServer) -> Access {
+        Self::view(user, server)
+    }
+
+    pub fn delete(user: &User, server: &McpServer) -> Access {
+        Self::view(user, server)
+    }
+}
+
+#[factory(McpServer)]
+pub struct McpServerFactory;
+
+impl McpServerFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<McpServer> {
+        let word = fake.unique().word();
+        let slug = normalize_server_slug(&word).unwrap_or_else(|_| "srv".to_owned());
+        create!(McpServer {
+            user_id: 0,
+            name: format!("{word} MCP"),
+            slug,
+            endpoint_url: "https://mcp.example.com/mcp",
+            auth_injection_config: AuthInjectionConfig::default(),
+        })
+    }
+}
+
+#[model]
+pub struct McpTool {
+    pub id: u64,
+    pub user_id: u64,
+    pub mcp_server_id: u64,
+    pub upstream_name: String,
+    pub exposed_name: String,
+    pub raw_definition: serde_json::Value,
+    #[default]
+    pub is_enabled: bool,
+    #[default]
+    pub is_removed_upstream: bool,
+    pub last_seen_at: Timestamp,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+    #[belongs_to]
+    pub mcp_server: BelongsTo<McpServer>,
+}
+
+impl McpTool {
+    pub fn description(&self) -> Option<&str> {
+        self.raw_definition.get("description").and_then(|v| v.as_str())
+    }
+
+    pub fn input_schema(&self) -> serde_json::Value {
+        self.raw_definition
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({ "type": "object", "properties": {} }))
+    }
+
+    pub fn read_only_hint(&self) -> bool {
+        self.raw_definition
+            .get("annotations")
+            .and_then(|a| a.get("readOnlyHint"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+}
+
+pub struct McpToolPolicy;
+
+#[policy]
+impl McpToolPolicy {
+    pub fn view(user: &User, tool: &McpTool) -> Access {
+        if user.id == tool.user_id {
+            Access::allow()
+        } else {
+            Access::deny_as_not_found()
+        }
+    }
+
+    pub fn update(user: &User, tool: &McpTool) -> Access {
+        Self::view(user, tool)
+    }
+}
+
+#[factory(McpTool)]
+pub struct McpToolFactory;
+
+impl McpToolFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<McpTool> {
+        let name = format!("tool_{}", fake.unique().word().to_ascii_lowercase());
+        let exposed = generate_exposed_name("srv", &name, &HashSet::new());
+        create!(McpTool {
+            user_id: 0,
+            mcp_server_id: 0,
+            upstream_name: name.clone(),
+            exposed_name: exposed,
+            raw_definition: serde_json::json!({
+                "name": name,
+                "description": "Test MCP tool",
+                "inputSchema": { "type": "object", "properties": {} },
+            }),
+            last_seen_at: laravel::now(),
+        })
+    }
+}
+
+/// Normalizes and validates an MCP server slug:
+/// `^[a-z][a-z0-9_]{0,23}$`, no `__`, and not in `RESERVED_SLUGS` (`custom`, `mcp_manager`).
+pub fn normalize_server_slug(raw: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if (ch == '_' || ch == '-' || ch == ' ') && !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+
+    let trimmed = out.trim_matches('_').to_owned();
+    if trimmed.is_empty() {
+        return Err(
+            "Slug must start with a letter and contain only lowercase letters, numbers, and underscores.".to_owned(),
+        );
+    }
+    if trimmed.len() > 24 {
+        return Err("Slug may not be longer than 24 characters.".to_owned());
+    }
+    if !trimmed.as_bytes()[0].is_ascii_lowercase() {
+        return Err("Slug must start with a lowercase letter.".to_owned());
+    }
+    if trimmed.contains("__") {
+        return Err("Slug may not contain double underscores (`__`).".to_owned());
+    }
+    if RESERVED_SLUGS.contains(&trimmed.as_str()) {
+        return Err(format!("Slug `{trimmed}` is reserved."));
+    }
+
+    Ok(trimmed)
+}
+
+pub fn sanitize_tool_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+
+    let trimmed = out.trim_matches('_').to_owned();
+    if trimmed.is_empty() { "tool".to_owned() } else { trimmed }
+}
+
+/// Generates a deterministic, ≤40-char exposed tool name (`^[a-z0-9_]{1,40}$`) that avoids
+/// collisions with `existing_names` (including tools from other servers for the same user).
+pub fn generate_exposed_name(server_slug: &str, upstream_name: &str, existing_names: &HashSet<String>) -> String {
+    let sanitized = sanitize_tool_segment(upstream_name);
+    let candidate = format!("{server_slug}__{sanitized}");
+
+    if candidate.len() <= 40 && !existing_names.contains(&candidate) {
+        return candidate;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(server_slug.as_bytes());
+    hasher.update(b"::");
+    hasher.update(upstream_name.as_bytes());
+    let digest = hasher.finalize();
+    let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+    let prefix: String = candidate.chars().take(33).collect();
+    let prefix = prefix.trim_end_matches('_');
+
+    // Try deterministic 6-char hash first, then alternate slices if an astronomically rare collision occurs.
+    for offset in (0..=56).step_by(2) {
+        let suffix = &digest_hex[offset..offset + 6];
+        let hashed = format!("{prefix}_{suffix}");
+        if !existing_names.contains(&hashed) {
+            return hashed;
+        }
+    }
+
+    format!("{prefix}_{}", &digest_hex[..6])
+}
+
+pub fn is_valid_auth_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        AUTH_MODE_NONE | AUTH_MODE_BEARER_TOKEN | AUTH_MODE_CUSTOM_HEADER | AUTH_MODE_QUERY_PARAM | AUTH_MODE_OAUTH2
+    )
+}
+
+pub fn is_valid_new_tools_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        NEW_TOOLS_ENABLE_ALL | NEW_TOOLS_READ_ONLY_HINT_ONLY | NEW_TOOLS_DISABLE_ALL
+    )
+}

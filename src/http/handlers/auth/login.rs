@@ -5,7 +5,6 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::ValidRequest;
 
-use crate::config::services::PlatformConfig;
 use crate::http::handlers::dashboard;
 use crate::models::User;
 use crate::social;
@@ -24,13 +23,11 @@ pub struct LoginInput {
 
 #[laravel::auth::page(login)]
 pub async fn show() -> Page {
-    let allow_registration = laravel::config().section::<PlatformConfig>().allow_registration;
     let sso_providers = social::configured_providers();
 
     inertia::render(
         "Auth/Login",
         props! {
-            allow_registration,
             sso_providers,
         },
     )

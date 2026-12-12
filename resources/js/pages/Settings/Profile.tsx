@@ -1,13 +1,12 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
 import AppLayout from '../../layouts/AppLayout';
-import { Badge, Button, Card, FieldError, Input } from '../../components/ui';
+import { Button, Card, FieldError, Input } from '../../components/ui';
 import type { SsoProviderOption, UserIdentity } from '../../types';
 
 interface Props {
     profile: {
         name: string;
         email: string;
-        email_verified_at: string | null;
         has_password: boolean;
     };
     identities: UserIdentity[];
@@ -48,19 +47,12 @@ export default function ProfileSettings({ profile, identities, sso_providers }: 
                             </div>
 
                             <div>
-                                <div className="mb-1.5 flex items-center gap-2">
-                                    <label
-                                        htmlFor="email"
-                                        className="text-[13px] font-medium text-zinc-800"
-                                    >
-                                        Email
-                                    </label>
-                                    {profile.email_verified_at ? (
-                                        <Badge tone="green">Verified</Badge>
-                                    ) : (
-                                        <Badge tone="amber">Unverified</Badge>
-                                    )}
-                                </div>
+                                <label
+                                    htmlFor="email"
+                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
+                                >
+                                    Email
+                                </label>
                                 <Input
                                     id="email"
                                     name="email"

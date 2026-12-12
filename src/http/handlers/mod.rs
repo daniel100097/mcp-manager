@@ -1,9 +1,15 @@
 pub mod auth;
+pub mod credentials;
 pub mod dashboard;
 pub mod gateway_pauses;
 pub mod machine_connections;
 pub mod machine_tokens;
 pub mod machines;
+pub mod mcp_server_oauth;
+pub mod mcp_server_syncs;
+pub mod mcp_servers;
+pub mod mcp_tools;
 pub mod projects;
 pub mod settings;
+pub mod tool_executions;
 pub mod welcome;

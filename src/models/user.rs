@@ -1,13 +1,12 @@
-use laravel::auth::{Access, Authenticatable, MustVerifyEmail, RememberToken, policy};
+use laravel::auth::{Access, Authenticatable, RememberToken, policy};
 use laravel::hash::PasswordHash;
-use laravel::mail::Address;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{Machine, Project};
+use crate::models::{Credential, Machine, McpServer, Project};
 
 #[model]
-#[derive(Authenticatable, MustVerifyEmail)]
+#[derive(Authenticatable)]
 pub struct User {
     pub id: u64,
     pub name: String,
@@ -28,6 +27,10 @@ pub struct User {
     pub machines: HasMany<Machine>,
     #[has_many]
     pub projects: HasMany<Project>,
+    #[has_many]
+    pub credentials: HasMany<Credential>,
+    #[has_many]
+    pub mcp_servers: HasMany<McpServer>,
 }
 
 impl User {
@@ -41,12 +44,6 @@ impl User {
             .next()
             .filter(|part| !part.is_empty())
             .unwrap_or(&self.name)
-    }
-}
-
-impl From<&User> for Address {
-    fn from(user: &User) -> Self {
-        Address::new(&user.email).with_name(&user.name)
     }
 }
 

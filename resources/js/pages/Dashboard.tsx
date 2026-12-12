@@ -1,14 +1,15 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { FolderKanban, Laptop, Pause, Play, Plus } from 'lucide-react';
+import { FolderKanban, Laptop, Pause, Play, Plug, Plus } from 'lucide-react';
 import AppLayout from '../layouts/AppLayout';
 import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../components/ui';
-import type { Machine, Project } from '../types';
+import type { Machine, McpServer, Project } from '../types';
 
 interface Props {
     first_name: string;
     gateway_paused: boolean;
     machines: Machine[];
     projects: Project[];
+    mcp_servers: McpServer[];
 }
 
 function greetingPrefix() {
@@ -18,7 +19,13 @@ function greetingPrefix() {
     return 'Good evening';
 }
 
-export default function Dashboard({ first_name, gateway_paused, machines, projects }: Props) {
+export default function Dashboard({
+    first_name,
+    gateway_paused,
+    machines,
+    projects,
+    mcp_servers,
+}: Props) {
     const togglePause = () => {
         if (gateway_paused) {
             router.delete('/gateway/pause', { preserveScroll: true });
@@ -30,6 +37,14 @@ export default function Dashboard({ first_name, gateway_paused, machines, projec
     const toggleMachine = (machine: Machine, next: boolean) => {
         router.patch(
             `/machines/${machine.id}`,
+            { is_enabled: next },
+            { preserveScroll: true },
+        );
+    };
+
+    const toggleServer = (server: McpServer, next: boolean) => {
+        router.patch(
+            `/mcp-servers/${server.id}`,
             { is_enabled: next },
             { preserveScroll: true },
         );
@@ -169,6 +184,58 @@ export default function Dashboard({ first_name, gateway_paused, machines, projec
                             >
                                 <Plus className="size-3.5" />
                                 Add machine
+                            </Link>
+                        </div>
+                    </Card>
+
+                    <Card
+                        title="MCP Servers"
+                        action={
+                            <Link
+                                href="/mcp-servers"
+                                className="text-[13px] font-medium text-zinc-500 hover:text-zinc-950"
+                            >
+                                Manage
+                            </Link>
+                        }
+                    >
+                        <div className="flex flex-col gap-3 px-5 pb-5">
+                            {mcp_servers.length === 0 ? (
+                                <p className="text-[13px] text-zinc-500">
+                                    Connect remote MCP providers to proxy their tools cleanly.
+                                </p>
+                            ) : (
+                                <ul className="flex flex-col gap-2.5">
+                                    {mcp_servers.map((server) => (
+                                        <li
+                                            key={server.id}
+                                            className="flex items-center justify-between gap-3"
+                                        >
+                                            <Link
+                                                href={`/mcp-servers/${server.id}`}
+                                                className="flex min-w-0 items-center gap-2.5 text-[13.5px] font-medium text-zinc-900 hover:underline"
+                                            >
+                                                <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-[#f7f7f8] text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                                    <Plug className="size-3.5" />
+                                                </span>
+                                                <span className="truncate">{server.name}</span>
+                                            </Link>
+                                            <ToggleSwitch
+                                                checked={server.is_enabled}
+                                                onChange={(next) => toggleServer(server, next)}
+                                                label={`Toggle ${server.name}`}
+                                            />
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+
+                            <Link
+                                href="/mcp-servers/create"
+                                className="mt-1 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-[#f7f7f8] text-[13px] font-medium text-zinc-800 transition-colors hover:bg-zinc-200/70"
+                            >
+                                <Plus className="size-3.5" />
+                                Add MCP server
                             </Link>
                         </div>
                     </Card>

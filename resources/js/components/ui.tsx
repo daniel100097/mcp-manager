@@ -1,4 +1,10 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
+import type {
+    ButtonHTMLAttributes,
+    InputHTMLAttributes,
+    ReactNode,
+    SelectHTMLAttributes,
+    TextareaHTMLAttributes,
+} from 'react';
 
 export const cardClass =
     'rounded-2xl bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04),0_4px_12px_rgb(0_0_0/0.04)]';
@@ -111,6 +117,30 @@ export function Input({
     return (
         <input
             className={`h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none placeholder:text-zinc-400 focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
+            {...props}
+        />
+    );
+}
+
+export function Select({
+    className = '',
+    ...props
+}: SelectHTMLAttributes<HTMLSelectElement>) {
+    return (
+        <select
+            className={`h-9 w-full rounded-[10px] bg-white px-3 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
+            {...props}
+        />
+    );
+}
+
+export function Textarea({
+    className = '',
+    ...props
+}: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+    return (
+        <textarea
+            className={`w-full rounded-[10px] bg-white px-3 py-2 text-sm text-zinc-950 shadow-[0_0_0_1px_rgb(0_0_0/0.1)] transition-shadow outline-none placeholder:text-zinc-400 focus:shadow-[0_0_0_2px_rgb(21_23_26/0.25)] ${className}`}
             {...props}
         />
     );

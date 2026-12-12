@@ -68,7 +68,6 @@ export default function AppLayout({
             href: '/mcp-servers',
             label: 'MCP Servers',
             icon: <Plug className="size-4" />,
-            disabled: true,
         },
         {
             href: '/custom-tools',
@@ -80,7 +79,6 @@ export default function AppLayout({
             href: '/credentials',
             label: 'Credentials',
             icon: <Shield className="size-4" />,
-            disabled: true,
         },
     ];
 
@@ -88,7 +86,7 @@ export default function AppLayout({
         href === '/' ? currentUrl === '/' : currentUrl === href || currentUrl.startsWith(`${href}/`);
 
     const subtitle = counts
-        ? `${counts.machines} ${counts.machines === 1 ? 'machine' : 'machines'} · ${counts.projects} ${counts.projects === 1 ? 'project' : 'projects'}`
+        ? `${counts.machines} ${counts.machines === 1 ? 'machine' : 'machines'} · ${counts.mcp_servers} ${counts.mcp_servers === 1 ? 'MCP' : 'MCPs'}`
         : 'Control plane';
 
     return (

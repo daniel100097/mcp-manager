@@ -1,50 +1,43 @@
-use app::models::{User, UserIdentity};
-use laravel::auth::VerificationEmail;
+use app::models::{Machine, MachineToken, User, UserIdentity, generate_machine_token};
 use laravel::auth::social::{self, Provider};
-use laravel::mail;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
 #[laravel::test]
-async fn users_can_register_and_log_in(app: Application) -> laravel::Result<()> {
-    let mail = mail::fake();
+async fn registration_and_email_routes_are_not_exposed(app: Application) -> laravel::Result<()> {
+    app.get("/register").await.assert_not_found();
+    app.get("/forgot-password").await.assert_not_found();
+    app.get("/verify-email").await.assert_not_found();
 
-    let register = app
-        .post("/register")
-        .form([
-            ("name", "Alice Example"),
-            ("email", "Alice@Example.com"),
-            ("password", "super-secure-pass-123"),
-            ("password_confirmation", "super-secure-pass-123"),
-        ])
-        .await;
-
-    register.assert_redirect_to("/");
-
-    app.assert_database_has(
-        "users",
-        json!({ "email": "alice@example.com", "name": "Alice Example" }),
-    )
-    .await;
-
-    mail.assert_queued::<VerificationEmail>();
-
-    app.post("/logout")
-        .with_cookies_from(&register)
-        .await
-        .assert_redirect_to("/login");
-
-    let login = app
-        .post("/login")
-        .form([("email", "alice@example.com"), ("password", "super-secure-pass-123")])
-        .await;
-
-    login.assert_redirect_to("/");
+    let user = User::factory().create().await?;
+    app.get("/verify-email").acting_as(&user).await.assert_not_found();
 
     Ok(())
 }
 
-fn app_registration_disabled() -> Application {
+#[laravel::test]
+async fn users_can_log_in_and_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory()
+        .state(|u, _| u.email("alice@example.com").password("super-secure-pass-123"))
+        .create()
+        .await?;
+
+    let login = app
+        .post("/login")
+        .form([("email", user.email.as_str()), ("password", "super-secure-pass-123")])
+        .await;
+
+    login.assert_redirect_to("/");
+
+    app.post("/logout")
+        .with_cookies_from(&login)
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+fn app_sso_signup_disabled() -> Application {
     app::testing::configure()
         .with_env("ALLOW_REGISTRATION", "false")
         .create()
@@ -69,20 +62,8 @@ fn app_with_oidc() -> Application {
         .create()
 }
 
-#[laravel::test(app = app_registration_disabled)]
-async fn registration_can_be_disabled(app: Application) -> laravel::Result<()> {
-    app.get("/register").await.assert_forbidden();
-
-    app.post("/register")
-        .form([
-            ("name", "Blocked"),
-            ("email", "blocked@example.com"),
-            ("password", "super-secure-pass-123"),
-            ("password_confirmation", "super-secure-pass-123"),
-        ])
-        .await
-        .assert_forbidden();
-
+#[laravel::test(app = app_sso_signup_disabled)]
+async fn sso_auto_provisioning_can_be_disabled(app: Application) -> laravel::Result<()> {
     let _social = social::fake().with(
         Provider::GOOGLE,
         social::User::fake("google-blocked")
@@ -99,17 +80,7 @@ async fn registration_can_be_disabled(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test(app = app_allowed_domains)]
-async fn registration_respects_allowed_domains_for_password_and_sso(app: Application) -> laravel::Result<()> {
-    app.post("/register")
-        .form([
-            ("name", "Outsider"),
-            ("email", "outsider@other.com"),
-            ("password", "super-secure-pass-123"),
-            ("password_confirmation", "super-secure-pass-123"),
-        ])
-        .await
-        .assert_invalid(&["email"]);
-
+async fn sso_respects_allowed_domains(app: Application) -> laravel::Result<()> {
     let _social = social::fake().with(
         Provider::GITHUB,
         social::User::fake("gh-outsider")
@@ -126,84 +97,7 @@ async fn registration_respects_allowed_domains_for_password_and_sso(app: Applica
 }
 
 #[laravel::test]
-async fn sso_signup_and_unverified_password_clearing(app: Application) -> laravel::Result<()> {
-    let unverified = User::factory()
-        .unverified()
-        .state(|u, _| u.email("victim@example.com").password("attacker-password"))
-        .create()
-        .await?;
-
-    let _social = social::fake().with(
-        Provider::GOOGLE,
-        social::User::fake("google-victim")
-            .name("Real Victim")
-            .verified_email("victim@example.com"),
-    );
-
-    app.get("/auth/google/callback").await.assert_redirect_to("/");
-
-    let reloaded = User::find_or_fail(unverified.id).await?;
-    assert!(reloaded.email_verified_at.is_some());
-    assert!(
-        reloaded.password.is_none(),
-        "unverified local password must be cleared when SSO links"
-    );
-
-    app.assert_database_has(
-        "user_identities",
-        json!({
-            "user_id": unverified.id,
-            "provider": "google",
-            "provider_subject": "google-victim",
-        }),
-    )
-    .await;
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn cannot_unlink_last_login_method_without_password(app: Application) -> laravel::Result<()> {
-    let user = User::factory().without_password().create().await?;
-    let identity = create!(UserIdentity {
-        user_id: user.id,
-        provider: "google",
-        provider_subject: "google-only-1",
-        provider_email: Some(&user.email),
-    })
-    .await?;
-
-    app.delete(format!("/settings/identities/{}", identity.id))
-        .acting_as(&user)
-        .await
-        .assert_redirect();
-
-    app.assert_model_exists(&identity).await;
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn unverified_users_are_redirected_to_verify_email(app: Application) -> laravel::Result<()> {
-    let unverified = User::factory().unverified().create().await?;
-
-    app.get("/")
-        .acting_as(&unverified)
-        .await
-        .assert_redirect_to("/verify-email");
-
-    app.get("/machines")
-        .acting_as(&unverified)
-        .await
-        .assert_redirect_to("/verify-email");
-
-    Ok(())
-}
-
-#[laravel::test]
 async fn sso_claim_of_unverified_account_wipes_planted_identities_and_tokens(app: Application) -> laravel::Result<()> {
-    use app::models::{Machine, MachineToken, generate_machine_token};
-
     let attacker_pre_reg = User::factory()
         .unverified()
         .state(|u, _| u.email("victim-c1@example.com").password("attacker-pass"))
@@ -264,8 +158,28 @@ async fn sso_claim_of_unverified_account_wipes_planted_identities_and_tokens(app
 }
 
 #[laravel::test]
-async fn changing_email_requires_current_password_and_sends_verification(app: Application) -> laravel::Result<()> {
-    let mail = mail::fake();
+async fn cannot_unlink_last_login_method_without_password(app: Application) -> laravel::Result<()> {
+    let user = User::factory().without_password().create().await?;
+    let identity = create!(UserIdentity {
+        user_id: user.id,
+        provider: "google",
+        provider_subject: "google-only-1",
+        provider_email: Some(&user.email),
+    })
+    .await?;
+
+    app.delete(format!("/settings/identities/{}", identity.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+
+    app.assert_model_exists(&identity).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn changing_email_requires_current_password(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
 
     app.patch("/settings/profile")
@@ -286,8 +200,6 @@ async fn changing_email_requires_current_password_and_sends_verification(app: Ap
 
     let updated = User::find_or_fail(user.id).await?;
     assert_eq!(updated.email, "new-email@example.com");
-    assert!(updated.email_verified_at.is_none());
-    mail.assert_queued::<VerificationEmail>();
 
     Ok(())
 }

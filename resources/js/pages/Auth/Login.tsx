@@ -4,12 +4,11 @@ import { Button, FieldError, Input, cardClass } from '../../components/ui';
 import type { SsoProviderOption } from '../../types';
 
 interface Props {
-    allow_registration: boolean;
     sso_providers: SsoProviderOption[];
     status?: string | null;
 }
 
-export default function Login({ allow_registration, sso_providers, status }: Props) {
+export default function Login({ sso_providers, status }: Props) {
     return (
         <div className="flex min-h-dvh flex-col items-center justify-center bg-canvas px-4 py-12">
             <Head title="Sign in" />
@@ -75,20 +74,12 @@ export default function Login({ allow_registration, sso_providers, status }: Pro
                                 </div>
 
                                 <div>
-                                    <div className="mb-1.5 flex items-center justify-between">
-                                        <label
-                                            htmlFor="password"
-                                            className="text-[13px] font-medium text-zinc-800"
-                                        >
-                                            Password
-                                        </label>
-                                        <Link
-                                            href="/forgot-password"
-                                            className="text-xs text-zinc-500 hover:text-zinc-950"
-                                        >
-                                            Forgot password?
-                                        </Link>
-                                    </div>
+                                    <label
+                                        htmlFor="password"
+                                        className="mb-1.5 block text-[13px] font-medium text-zinc-800"
+                                    >
+                                        Password
+                                    </label>
                                     <Input
                                         id="password"
                                         name="password"
@@ -122,15 +113,6 @@ export default function Login({ allow_registration, sso_providers, status }: Pro
                         )}
                     </Form>
                 </div>
-
-                {allow_registration && (
-                    <p className="mt-5 text-center text-[13px] text-zinc-500">
-                        Don&apos;t have an account?{' '}
-                        <Link href="/register" className="font-medium text-zinc-950 hover:underline">
-                            Create one
-                        </Link>
-                    </p>
-                )}
             </div>
         </div>
     );

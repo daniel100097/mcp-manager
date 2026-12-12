@@ -1,7 +1,7 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
-use crate::models::{Machine, Project, User};
+use crate::models::{Machine, McpServer, Project, User};
 
 #[laravel::auth::page(home)]
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -22,6 +22,14 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         .get()
         .await?;
 
+    let mcp_servers = McpServer::query()
+        .filter(McpServer::user_id.eq(user.id))
+        .order_by(McpServer::created_at.desc())
+        .order_by(McpServer::id.desc())
+        .limit(8)
+        .get()
+        .await?;
+
     Ok(inertia::render(
         "Dashboard",
         props! {
@@ -29,6 +37,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             "gateway_paused" => user.gateway_paused,
             machines,
             projects,
+            mcp_servers,
         },
     ))
 }
