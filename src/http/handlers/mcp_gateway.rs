@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use axum::body::Body as AxumBody;
-use http::header::{AUTHORIZATION, USER_AGENT, WWW_AUTHENTICATE};
+use http::header::{AUTHORIZATION, RETRY_AFTER, USER_AGENT, WWW_AUTHENTICATE};
 use laravel::context::Context as LaravelContext;
 use laravel::db;
 use laravel::http::StatusCode;
 use laravel::model::update;
 use laravel::prelude::*;
-use laravel::rate_limit::{self, Limit};
 use serde_json::json;
 
 use crate::config::services::PlatformConfig;
@@ -14,7 +17,40 @@ use crate::services::audit;
 use crate::services::gateway::{self, GatewayContext};
 
 const MAX_AUTO_DISCOVERED_PROJECTS_PER_USER: u64 = 500;
-const MCP_GATEWAY_RATE_LIMIT_PER_MIN: u32 = 120;
+const MCP_GATEWAY_RATE_LIMIT_PER_MIN: usize = 120;
+const AUTO_DISCOVER_LIMIT_PER_HOUR: usize = 30;
+const REQUIRED_2026_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Lightweight in-memory sliding-window rate limiter so `/mcp` never burns SQLite writes on throttle checks.
+#[derive(Default)]
+struct MemoryRateLimiter {
+    windows: Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+impl MemoryRateLimiter {
+    fn check(&self, key: &str, max_hits: usize, window: Duration) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut map = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 10_000 {
+            map.retain(|_, hits| hits.last().is_some_and(|t| now.duration_since(*t) < window));
+        }
+        let hits = map.entry(key.to_owned()).or_default();
+        hits.retain(|t| now.duration_since(*t) < window);
+        if hits.len() >= max_hits {
+            let oldest = hits[0];
+            let retry_after = window.saturating_sub(now.duration_since(oldest)).as_secs().max(1);
+            return Err(retry_after);
+        }
+        hits.push(now);
+        Ok(())
+    }
+}
+
+static GATEWAY_LIMITER: OnceLock<MemoryRateLimiter> = OnceLock::new();
+
+fn gateway_limiter() -> &'static MemoryRateLimiter {
+    GATEWAY_LIMITER.get_or_init(MemoryRateLimiter::default)
+}
 
 pub async fn method_not_allowed() -> Response {
     Response::new((
@@ -52,12 +88,14 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         return Ok(unauthorized_response("This machine token has expired."));
     }
 
-    // Per-token rate limit (120 req/min).
-    let limit = Limit::per_minute(MCP_GATEWAY_RATE_LIMIT_PER_MIN);
-    let rate_key = format!("mcp_gateway_token:{}", token.id);
-    if rate_limit::attempt(&rate_key, limit).await?.is_err() {
+    // Per-token in-memory rate limit (120 req/min) with Retry-After header.
+    let rate_key = format!("token:{}", token.id);
+    if let Err(retry_after) =
+        gateway_limiter().check(&rate_key, MCP_GATEWAY_RATE_LIMIT_PER_MIN, Duration::from_secs(60))
+    {
         return Ok(Response::new((
             StatusCode::TOO_MANY_REQUESTS,
+            [(RETRY_AFTER, retry_after.to_string())],
             Json(json!({ "error": "Rate limit exceeded for this machine token." })),
         )));
     }
@@ -71,19 +109,20 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         return Ok(unauthorized_response("Token machine no longer exists."));
     };
 
-    // Enforce optional MCP_REQUIRE_2026 strictness if configured.
-    if laravel::config().section::<PlatformConfig>().mcp_require_2026
-        && let Some(ver) = request.header("mcp-protocol-version")
-        && !ver.starts_with("2026-")
-    {
-        return Ok(Response::new((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "This gateway requires MCP protocol version 2026-07-28 or newer." })),
-        )));
+    // M1: Strictly enforce MCP_REQUIRE_2026 (including rejecting missing headers!).
+    if laravel::config().section::<PlatformConfig>().mcp_require_2026 {
+        let header_ver = request.header("mcp-protocol-version");
+        if header_ver != Some(REQUIRED_2026_PROTOCOL_VERSION) {
+            return Ok(Response::new((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("This gateway requires MCP-Protocol-Version: {REQUIRED_2026_PROTOCOL_VERSION}.")
+                })),
+            )));
+        }
     }
 
-    // Resolve agent identity without consuming body (SPEC §5.2):
-    // 1. bound_agent_slug -> 2. X-MCP-Agent -> 3. ?agent= -> 4. User-Agent heuristic -> "unknown"
+    // Resolve agent identity without consuming body (SPEC §5.2).
     let raw_query = request.uri().query().unwrap_or("");
     let query_agent = find_query_param(raw_query, "agent");
     let query_project = find_query_param(raw_query, "project");
@@ -106,9 +145,7 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         infer_agent_from_user_agent(user_agent.as_deref())
     };
 
-    // Resolve project context (SPEC §5.2):
-    // - If token.bound_project_id is set, always use that project; flag conflict if caller asks for another key.
-    // - Otherwise normalize X-MCP-Project / ?project=, look up, or atomically auto-discover when allowed.
+    // Resolve project context (SPEC §5.2 & M3).
     let caller_project_key = header_project
         .as_deref()
         .or(query_project.as_deref())
@@ -133,8 +170,11 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         } else {
             project_conflict = true;
         }
-    } else if let Some(key) = caller_project_key {
-        match resolve_or_auto_discover_project(user.id, &machine, &key, header_project_path.as_deref()).await? {
+    } else if let Some(ref key) = caller_project_key {
+        let allow_writes = !user.gateway_paused && machine.is_enabled && request.header("origin").is_none();
+        match resolve_or_auto_discover_project(user.id, &machine, key, header_project_path.as_deref(), allow_writes)
+            .await?
+        {
             Some(project) => {
                 project_id = Some(project.id);
                 project_key = Some(project.project_key);
@@ -155,6 +195,7 @@ pub async fn handle(request: Request) -> laravel::Result<Response> {
         project_id,
         project_key,
         project_conflict,
+        requested_project_key: caller_project_key,
         project_key_ignored,
         agent_slug,
         agent_raw,
@@ -179,11 +220,15 @@ async fn resolve_or_auto_discover_project(
     machine: &Machine,
     project_key: &str,
     path_hint: Option<&str>,
+    allow_writes: bool,
 ) -> laravel::Result<Option<Project>> {
     if let Some(mut existing) =
         Project::first_where(Project::user_id.eq(user_id) & Project::project_key.eq(project_key)).await?
     {
-        if let Some(hint) = path_hint
+        // Only update path_hint for auto-discovered projects when the gateway & machine are active (M3).
+        if allow_writes
+            && existing.auto_discovered
+            && let Some(hint) = path_hint
             && existing.path_hint.as_deref() != Some(hint)
         {
             let _ = update!(existing { path_hint: Some(hint) }).await;
@@ -191,7 +236,7 @@ async fn resolve_or_auto_discover_project(
         return Ok(Some(existing));
     }
 
-    if !machine.allow_project_auto_discovery {
+    if !allow_writes || !machine.allow_project_auto_discovery {
         return Ok(None);
     }
 
@@ -200,6 +245,15 @@ async fn resolve_or_auto_discover_project(
         .count()
         .await?;
     if auto_count >= MAX_AUTO_DISCOVERED_PROJECTS_PER_USER {
+        return Ok(None);
+    }
+
+    // Per-machine auto-discovery rate limit (SPEC §4.2 & M3).
+    let discover_key = format!("autodiscover:{}", machine.id);
+    if gateway_limiter()
+        .check(&discover_key, AUTO_DISCOVER_LIMIT_PER_HOUR, Duration::from_secs(3600))
+        .is_err()
+    {
         return Ok(None);
     }
 

@@ -2,17 +2,9 @@ import { Form, router } from '@inertiajs/react';
 import { Play, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { EffectiveTool, McpAssignment, McpServer, McpTool, ToolOverride } from '../types';
+import { KNOWN_AGENTS } from './ConnectSnippets';
 import ToolTesterDrawer, { type TestableTool } from './ToolTesterDrawer';
 import { Badge, Button, Card, FieldError, Input, Select, ToggleSwitch } from './ui';
-
-const KNOWN_AGENTS = [
-    'claude-code',
-    'codex',
-    'cursor',
-    'opencode',
-    'antigravity',
-    't3-code',
-];
 
 export default function ScopePolicyPanel({
     scopeKind,
@@ -158,6 +150,7 @@ export default function ScopePolicyPanel({
                             action="/assignments"
                             method="post"
                             resetOnSuccess
+                            onSuccess={() => setFilterMode('all')}
                             className="grid gap-3 rounded-xl bg-[#f7f7f8] p-4 sm:grid-cols-3"
                         >
                             {({ errors, processing }) => (
@@ -181,6 +174,20 @@ export default function ScopePolicyPanel({
                                         </Select>
                                         <FieldError message={errors.mcp_server_id} />
                                     </div>
+
+                                    {scopeKind === 'project' && (
+                                        <div>
+                                            <label className="mb-1 block text-xs font-medium text-zinc-700">
+                                                Rule
+                                            </label>
+                                            <Select name="is_enabled" defaultValue="1">
+                                                <option value="1">Enable for this project</option>
+                                                <option value="0">
+                                                    Suppress (disable for this project)
+                                                </option>
+                                            </Select>
+                                        </div>
+                                    )}
 
                                     <div>
                                         <label className="mb-1 block text-xs font-medium text-zinc-700">
@@ -286,10 +293,11 @@ export default function ScopePolicyPanel({
                         className="w-40"
                     >
                         {KNOWN_AGENTS.map((agent) => (
-                            <option key={agent} value={agent}>
-                                {agent}
+                            <option key={agent.slug} value={agent.slug}>
+                                {agent.label}
                             </option>
                         ))}
+                        <option value="unknown">Unknown</option>
                     </Select>
                 }
             >

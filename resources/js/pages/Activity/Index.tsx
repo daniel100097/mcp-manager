@@ -1,5 +1,5 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Badge, Button, Card, Select, formatRelativeTime } from '../../components/ui';
+import { Badge, Button, Card, Input, Select, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { ActivityLog, Machine, McpServer, Project } from '../../types';
 
@@ -16,6 +16,7 @@ interface Props {
         project_id?: number | null;
         server?: string | null;
         tool?: string | null;
+        days?: number | null;
     };
 }
 
@@ -67,7 +68,17 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
             </header>
 
             <Card>
-                <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <Select
+                        value={filters.days ? String(filters.days) : ''}
+                        onChange={(e) => updateFilter('days', e.target.value)}
+                    >
+                        <option value="">Any time</option>
+                        <option value="1">Last 24 hours</option>
+                        <option value="7">Last 7 days</option>
+                        <option value="30">Last 30 days</option>
+                    </Select>
+
                     <Select
                         value={filters.source ?? ''}
                         onChange={(e) => updateFilter('source', e.target.value)}
@@ -125,6 +136,28 @@ export default function ActivityIndex({ logs, machines, projects, servers, filte
                             </option>
                         ))}
                     </Select>
+
+                    <Input
+                        placeholder="Agent slug (e.g. codex)"
+                        defaultValue={filters.agent ?? ''}
+                        onBlur={(e) => updateFilter('agent', e.target.value.trim())}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                updateFilter('agent', e.currentTarget.value.trim());
+                            }
+                        }}
+                    />
+
+                    <Input
+                        placeholder="Tool name (exact)"
+                        defaultValue={filters.tool ?? ''}
+                        onBlur={(e) => updateFilter('tool', e.target.value.trim())}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                updateFilter('tool', e.currentTarget.value.trim());
+                            }
+                        }}
+                    />
                 </div>
             </Card>
 

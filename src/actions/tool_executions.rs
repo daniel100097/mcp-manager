@@ -156,7 +156,7 @@ pub async fn execute_upstream_tool(
             let content = serde_json::to_value(&result.content)?;
             let bytes = serde_json::to_vec(&content).map(|b| b.len()).unwrap_or(0);
 
-            let _ = audit::record_activity(NewActivityLog {
+            audit::record_activity_logged(NewActivityLog {
                 user_id: tool.user_id,
                 source: ACTIVITY_SOURCE_WEB_PLAYGROUND,
                 machine_id: None,
@@ -201,7 +201,7 @@ pub async fn execute_upstream_tool(
                 UpstreamMcpError::AuthRequired(_) => ACTIVITY_STATUS_AUTH_ERROR,
                 _ => ACTIVITY_STATUS_ERROR,
             };
-            let _ = audit::record_activity(NewActivityLog {
+            audit::record_activity_logged(NewActivityLog {
                 user_id: tool.user_id,
                 source: ACTIVITY_SOURCE_WEB_PLAYGROUND,
                 machine_id: None,

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde_json::json;
@@ -13,6 +15,7 @@ pub struct ActivityFilterQuery {
     pub project_id: Option<i64>,
     pub server: Option<String>,
     pub tool: Option<String>,
+    pub days: Option<u32>,
 }
 
 pub async fn index(
@@ -42,13 +45,41 @@ pub async fn index(
     if let Some(tool) = filter.tool.as_deref().filter(|s| !s.is_empty()) {
         query = query.filter(ActivityLog::tool_name.eq(tool));
     }
+    if let Some(days) = filter.days.filter(|d| *d > 0 && *d <= 365) {
+        let cutoff: laravel::time::Timestamp = (laravel::now() - Duration::from_secs(u64::from(days) * 86_400)).into();
+        query = query.filter(ActivityLog::created_at.ge(cutoff));
+    }
 
-    let logs = query
+    let raw_logs = query
         .order_by(ActivityLog::created_at.desc())
         .order_by(ActivityLog::id.desc())
         .limit(100)
         .get()
         .await?;
+
+    // Omit large JSON payload blobs from the index response; full details load on Activity/Show.
+    let logs: Vec<serde_json::Value> = raw_logs
+        .into_iter()
+        .map(|row| {
+            json!({
+                "id": row.id,
+                "user_id": row.user_id,
+                "source": row.source,
+                "machine_id": row.machine_id,
+                "machine_name": row.machine_name,
+                "project_id": row.project_id,
+                "project_key": row.project_key,
+                "agent_slug": row.agent_slug,
+                "mcp_method": row.mcp_method,
+                "target_kind": row.target_kind,
+                "server_slug": row.server_slug,
+                "tool_name": row.tool_name,
+                "status": row.status,
+                "duration_ms": row.duration_ms,
+                "created_at": row.created_at,
+            })
+        })
+        .collect();
 
     let machines = Machine::query()
         .filter(Machine::user_id.eq(user.id))
@@ -81,6 +112,7 @@ pub async fn index(
                 "project_id": filter.project_id,
                 "server": filter.server,
                 "tool": filter.tool,
+                "days": filter.days,
             }),
         },
     ))

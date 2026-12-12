@@ -34,12 +34,15 @@ pub struct NewActivityLog {
     pub client_ip: Option<String>,
 }
 
-/// Durable single-statement INSERT into `activity_logs` (crash-safe & test-transaction safe).
+/// Durable single-statement INSERT into `activity_logs` with SQLite busy retries.
 pub async fn record_activity(entry: NewActivityLog) -> laravel::Result<()> {
     let request_summary = entry.request_summary.as_ref().map(redact_and_summarize_json);
     let response_summary = entry.response_summary.as_ref().map(redact_and_summarize_json);
     let console_output = entry.console_output.as_deref().map(truncate_console_output);
     let duration_ms = entry.duration_ms.min(i32::MAX as u64) as i32;
+    let agent_raw = entry.agent_raw.map(|s| s.chars().take(255).collect::<String>());
+    let tool_name = entry.tool_name.map(|s| s.chars().take(255).collect::<String>());
+    let client_ip = entry.client_ip.map(|s| s.chars().take(64).collect::<String>());
 
     create!(ActivityLog {
         user_id: entry.user_id as i64,
@@ -50,24 +53,31 @@ pub async fn record_activity(entry: NewActivityLog) -> laravel::Result<()> {
         project_id: entry.project_id.map(|v| v as i64),
         project_key: entry.project_key,
         agent_slug: entry.agent_slug,
-        agent_raw: entry.agent_raw.map(|s| s.chars().take(255).collect::<String>()),
+        agent_raw: agent_raw,
         mcp_method: entry.mcp_method,
         target_kind: entry.target_kind,
         mcp_server_id: entry.mcp_server_id.map(|v| v as i64),
         server_slug: entry.server_slug,
         custom_tool_id: entry.custom_tool_id.map(|v| v as i64),
-        tool_name: entry.tool_name,
+        tool_name: tool_name,
         status: entry.status,
         request_summary: request_summary,
         response_summary: response_summary,
         console_output: console_output,
         duration_ms: duration_ms,
-        client_ip: entry.client_ip.map(|s| s.chars().take(64).collect::<String>()),
+        client_ip: client_ip,
         created_at: laravel::now(),
     })
     .await?;
 
     Ok(())
+}
+
+/// Records an activity log entry and reports any unexpected DB write failure via tracing.
+pub async fn record_activity_logged(entry: NewActivityLog) {
+    if let Err(err) = record_activity(entry).await {
+        tracing::error!(error = %err, "failed to persist activity_log entry");
+    }
 }
 
 #[derive(Default)]
@@ -105,35 +115,47 @@ impl LastSeenBuffer {
             std::mem::take(&mut *guard)
         };
 
-        for (token_id, (ts, ip)) in drained.tokens {
-            let _ = update!(
-                MachineToken::query().filter(MachineToken::id.eq(token_id)) {
-                    last_used_at: Some(ts),
-                    last_used_ip: ip,
-                }
-            )
-            .await;
+        if drained.tokens.is_empty() && drained.machines.is_empty() && drained.projects.is_empty() {
+            return Ok(());
         }
 
-        for (machine_id, ts) in drained.machines {
-            let _ = update!(
-                Machine::query().filter(Machine::id.eq(machine_id)) {
-                    last_seen_at: Some(ts),
-                }
-            )
-            .await;
-        }
+        let result = db::transaction(async |_tx| {
+            for (token_id, (ts, ip)) in drained.tokens {
+                update!(
+                    MachineToken::query().filter(MachineToken::id.eq(token_id)) {
+                        last_used_at: Some(ts),
+                        last_used_ip: ip,
+                    }
+                )
+                .await?;
+            }
 
-        for (project_id, ts) in drained.projects {
-            let _ = update!(
-                Project::query().filter(Project::id.eq(project_id)) {
-                    last_seen_at: Some(ts),
-                }
-            )
-            .await;
-        }
+            for (machine_id, ts) in drained.machines {
+                update!(
+                    Machine::query().filter(Machine::id.eq(machine_id)) {
+                        last_seen_at: Some(ts),
+                    }
+                )
+                .await?;
+            }
 
-        Ok(())
+            for (project_id, ts) in drained.projects {
+                update!(
+                    Project::query().filter(Project::id.eq(project_id)) {
+                        last_seen_at: Some(ts),
+                    }
+                )
+                .await?;
+            }
+
+            Ok(())
+        })
+        .await;
+
+        if let Err(ref err) = result {
+            tracing::error!(error = %err, "failed to flush last_seen timestamps");
+        }
+        result
     }
 }
 

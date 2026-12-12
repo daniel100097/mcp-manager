@@ -1,5 +1,5 @@
+use laravel::db;
 use laravel::inertia;
-use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
@@ -42,6 +42,11 @@ pub async fn upsert(
         invalid!(mcp_tool_id => "Selected tool was not found.");
     }
 
+    let uid = user.id as i64;
+    let tool_id = input.mcp_tool_id as i64;
+    let enabled = input.is_enabled;
+    let now: laravel::time::Timestamp = laravel::now().into();
+
     if let Some(mid) = input.machine_id {
         let exists = Machine::query()
             .filter(Machine::id.eq(mid) & Machine::user_id.eq(user.id))
@@ -50,28 +55,14 @@ pub async fn upsert(
         if !exists {
             invalid!(machine_id => "Selected machine was not found.");
         }
-
-        if let Some(mut existing) = ToolOverride::first_where(
-            ToolOverride::user_id.eq(user.id)
-                & ToolOverride::machine_id.eq(mid)
-                & ToolOverride::mcp_tool_id.eq(input.mcp_tool_id),
+        let mid_i64 = mid as i64;
+        db::query!(
+            "INSERT INTO tool_overrides (user_id, machine_id, project_id, mcp_tool_id, is_enabled, created_at, updated_at)
+             VALUES ({uid}, {mid_i64}, NULL, {tool_id}, {enabled}, {now}, {now})
+             ON CONFLICT (machine_id, mcp_tool_id) DO UPDATE SET is_enabled = excluded.is_enabled, updated_at = excluded.updated_at"
         )
-        .await?
-        {
-            update!(existing {
-                is_enabled: input.is_enabled,
-            })
-            .await?;
-        } else {
-            create!(ToolOverride {
-                user_id: user.id,
-                machine_id: Some(mid),
-                project_id: None::<u64>,
-                mcp_tool_id: input.mcp_tool_id,
-                is_enabled: input.is_enabled,
-            })
-            .await?;
-        }
+        .insert()
+        .await?;
     } else if let Some(pid) = input.project_id {
         let exists = Project::query()
             .filter(Project::id.eq(pid) & Project::user_id.eq(user.id))
@@ -80,28 +71,14 @@ pub async fn upsert(
         if !exists {
             invalid!(project_id => "Selected project was not found.");
         }
-
-        if let Some(mut existing) = ToolOverride::first_where(
-            ToolOverride::user_id.eq(user.id)
-                & ToolOverride::project_id.eq(pid)
-                & ToolOverride::mcp_tool_id.eq(input.mcp_tool_id),
+        let pid_i64 = pid as i64;
+        db::query!(
+            "INSERT INTO tool_overrides (user_id, machine_id, project_id, mcp_tool_id, is_enabled, created_at, updated_at)
+             VALUES ({uid}, NULL, {pid_i64}, {tool_id}, {enabled}, {now}, {now})
+             ON CONFLICT (project_id, mcp_tool_id) DO UPDATE SET is_enabled = excluded.is_enabled, updated_at = excluded.updated_at"
         )
-        .await?
-        {
-            update!(existing {
-                is_enabled: input.is_enabled,
-            })
-            .await?;
-        } else {
-            create!(ToolOverride {
-                user_id: user.id,
-                machine_id: None::<u64>,
-                project_id: Some(pid),
-                mcp_tool_id: input.mcp_tool_id,
-                is_enabled: input.is_enabled,
-            })
-            .await?;
-        }
+        .insert()
+        .await?;
     }
 
     inertia::flash("toast", "Tool override saved.")?;

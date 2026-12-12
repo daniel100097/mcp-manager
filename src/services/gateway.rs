@@ -14,6 +14,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::config::services::PlatformConfig;
 use crate::models::{
     ACTIVITY_SOURCE_MCP_GATEWAY, ACTIVITY_STATUS_AUTH_ERROR, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_ERROR,
     ACTIVITY_STATUS_OK, ACTIVITY_STATUS_TIMEOUT, TARGET_KIND_GATEWAY, TARGET_KIND_MCP_SERVER,
@@ -33,6 +34,7 @@ pub struct GatewayContext {
     pub project_id: Option<u64>,
     pub project_key: Option<String>,
     pub project_conflict: bool,
+    pub requested_project_key: Option<String>,
     pub project_key_ignored: bool,
     pub agent_slug: String,
     pub agent_raw: Option<String>,
@@ -62,6 +64,52 @@ impl GatewayContext {
             None
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_activity(
+        &self,
+        mcp_method: &'static str,
+        target_kind: Option<&'static str>,
+        mcp_server_id: Option<u64>,
+        server_slug: Option<String>,
+        tool_name: Option<String>,
+        status: &'static str,
+        request_summary: Option<Value>,
+        response_summary: Option<Value>,
+        duration_ms: u64,
+    ) -> NewActivityLog {
+        NewActivityLog {
+            user_id: self.user_id,
+            source: ACTIVITY_SOURCE_MCP_GATEWAY,
+            machine_id: Some(self.machine_id),
+            machine_name: Some(self.machine_name.clone()),
+            machine_token_id: Some(self.machine_token_id),
+            project_id: self.project_id,
+            project_key: self.project_key.clone(),
+            agent_slug: Some(self.agent_slug.clone()),
+            agent_raw: self.agent_raw.clone(),
+            mcp_method,
+            target_kind,
+            mcp_server_id,
+            server_slug,
+            custom_tool_id: None,
+            tool_name,
+            status,
+            request_summary,
+            response_summary,
+            console_output: None,
+            duration_ms,
+            client_ip: self.client_ip.clone(),
+        }
+    }
+}
+
+fn is_valid_exposed_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 #[derive(Clone)]
@@ -104,49 +152,54 @@ impl ServerHandler for GatewayServerHandler {
         laravel_ctx
             .scope(async move {
                 let started = Instant::now();
-                let effective = policy::resolve_effective_tools(&gw.policy_input())
-                    .await
-                    .map_err(|err| McpError::internal_error(format!("Failed to resolve tools: {err}"), None))?;
 
-                let mut tools = Vec::with_capacity(effective.len());
-                for item in effective {
-                    let mut raw = item.raw_definition;
-                    if let Some(obj) = raw.as_object_mut() {
-                        obj.insert("name".to_owned(), Value::String(item.exposed_name.clone()));
+                // Defense-in-depth: if a bound project token is missing its bound project, never widen to machine-wide tools.
+                let tools = if gw.project_conflict && gw.project_id.is_none() {
+                    Vec::new()
+                } else {
+                    let effective = policy::resolve_effective_tools(&gw.policy_input())
+                        .await
+                        .map_err(|err| {
+                            tracing::error!(error = %err, "failed to resolve effective tools");
+                            McpError::internal_error("Failed to resolve tools", None)
+                        })?;
+
+                    let mut parsed_tools = Vec::with_capacity(effective.len());
+                    for item in effective {
+                        let mut raw = item.raw_definition;
+                        if let Some(obj) = raw.as_object_mut() {
+                            obj.insert("name".to_owned(), Value::String(item.exposed_name.clone()));
+                        }
+                        if let Ok(parsed) = serde_json::from_value::<Tool>(raw) {
+                            parsed_tools.push(parsed);
+                        }
                     }
-                    if let Ok(parsed) = serde_json::from_value::<Tool>(raw) {
-                        tools.push(parsed);
-                    }
-                }
+                    parsed_tools
+                };
+
+                let req_summary = if gw.project_conflict {
+                    Some(json!({
+                        "project_conflict": true,
+                        "requested_key": gw.requested_project_key,
+                    }))
+                } else if gw.project_key_ignored {
+                    Some(json!({ "project_key_ignored": true }))
+                } else {
+                    None
+                };
 
                 let tool_count = tools.len();
-                let _ = audit::record_activity(NewActivityLog {
-                    user_id: gw.user_id,
-                    source: ACTIVITY_SOURCE_MCP_GATEWAY,
-                    machine_id: Some(gw.machine_id),
-                    machine_name: Some(gw.machine_name),
-                    machine_token_id: Some(gw.machine_token_id),
-                    project_id: gw.project_id,
-                    project_key: gw.project_key,
-                    agent_slug: Some(gw.agent_slug),
-                    agent_raw: gw.agent_raw,
-                    mcp_method: "tools/list",
-                    target_kind: Some(TARGET_KIND_GATEWAY),
-                    mcp_server_id: None,
-                    server_slug: None,
-                    custom_tool_id: None,
-                    tool_name: None,
-                    status: ACTIVITY_STATUS_OK,
-                    request_summary: if gw.project_key_ignored {
-                        Some(json!({ "project_key_ignored": true }))
-                    } else {
-                        None
-                    },
-                    response_summary: Some(json!({ "tool_count": tool_count })),
-                    console_output: None,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    client_ip: gw.client_ip,
-                })
+                audit::record_activity_logged(gw.build_activity(
+                    "tools/list",
+                    Some(TARGET_KIND_GATEWAY),
+                    None,
+                    None,
+                    None,
+                    ACTIVITY_STATUS_OK,
+                    req_summary,
+                    Some(json!({ "tool_count": tool_count })),
+                    started.elapsed().as_millis() as u64,
+                ))
                 .await;
 
                 Ok(ListToolsResult::with_all_items(tools))
@@ -165,77 +218,71 @@ impl ServerHandler for GatewayServerHandler {
         laravel_ctx
             .scope(async move {
                 let started = Instant::now();
-                let exposed_name = request.name.to_string();
+                let raw_name = request.name.to_string();
+                let safe_logged_name: String = raw_name.chars().take(255).collect();
                 let raw_args = request.arguments.clone();
                 let req_summary = raw_args.clone().map(Value::Object);
 
                 // SPEC §7.1: Kill switches & bound-project conflicts fail tools/call cleanly
                 // with a clear tool error logged synchronously as `denied`.
                 if let Some(reason) = gw.kill_switch_reason() {
-                    let _ = audit::record_activity(NewActivityLog {
-                        user_id: gw.user_id,
-                        source: ACTIVITY_SOURCE_MCP_GATEWAY,
-                        machine_id: Some(gw.machine_id),
-                        machine_name: Some(gw.machine_name),
-                        machine_token_id: Some(gw.machine_token_id),
-                        project_id: gw.project_id,
-                        project_key: gw.project_key,
-                        agent_slug: Some(gw.agent_slug),
-                        agent_raw: gw.agent_raw,
-                        mcp_method: "tools/call",
-                        target_kind: Some(TARGET_KIND_GATEWAY),
-                        mcp_server_id: None,
-                        server_slug: None,
-                        custom_tool_id: None,
-                        tool_name: Some(exposed_name),
-                        status: ACTIVITY_STATUS_DENIED,
-                        request_summary: req_summary,
-                        response_summary: Some(json!({ "error": reason })),
-                        console_output: None,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        client_ip: gw.client_ip,
-                    })
+                    audit::record_activity_logged(gw.build_activity(
+                        "tools/call",
+                        Some(TARGET_KIND_GATEWAY),
+                        None,
+                        None,
+                        Some(safe_logged_name),
+                        ACTIVITY_STATUS_DENIED,
+                        req_summary,
+                        Some(json!({ "error": reason })),
+                        started.elapsed().as_millis() as u64,
+                    ))
                     .await;
 
                     return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into());
                 }
 
-                let resolved = match policy::authorize_tool_call(&gw.policy_input(), &exposed_name).await {
+                // H2: Reject oversized or malformed tool names before touching DB policy queries.
+                if !is_valid_exposed_tool_name(&raw_name) {
+                    let reason = "Tool not found or invalid tool name.";
+                    audit::record_activity_logged(gw.build_activity(
+                        "tools/call",
+                        Some(TARGET_KIND_GATEWAY),
+                        None,
+                        None,
+                        Some(safe_logged_name),
+                        ACTIVITY_STATUS_DENIED,
+                        req_summary,
+                        Some(json!({ "error": reason })),
+                        started.elapsed().as_millis() as u64,
+                    ))
+                    .await;
+
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into());
+                }
+
+                let resolved = match policy::authorize_tool_call(&gw.policy_input(), &raw_name).await {
                     Ok(Ok(r)) => r,
                     Ok(Err(denial)) => {
                         let reason = denial.message();
-                        let _ = audit::record_activity(NewActivityLog {
-                            user_id: gw.user_id,
-                            source: ACTIVITY_SOURCE_MCP_GATEWAY,
-                            machine_id: Some(gw.machine_id),
-                            machine_name: Some(gw.machine_name),
-                            machine_token_id: Some(gw.machine_token_id),
-                            project_id: gw.project_id,
-                            project_key: gw.project_key,
-                            agent_slug: Some(gw.agent_slug),
-                            agent_raw: gw.agent_raw,
-                            mcp_method: "tools/call",
-                            target_kind: Some(TARGET_KIND_GATEWAY),
-                            mcp_server_id: None,
-                            server_slug: None,
-                            custom_tool_id: None,
-                            tool_name: Some(exposed_name),
-                            status: ACTIVITY_STATUS_DENIED,
-                            request_summary: req_summary,
-                            response_summary: Some(json!({ "error": reason })),
-                            console_output: None,
-                            duration_ms: started.elapsed().as_millis() as u64,
-                            client_ip: gw.client_ip,
-                        })
+                        audit::record_activity_logged(gw.build_activity(
+                            "tools/call",
+                            Some(TARGET_KIND_GATEWAY),
+                            None,
+                            None,
+                            Some(safe_logged_name),
+                            ACTIVITY_STATUS_DENIED,
+                            req_summary,
+                            Some(json!({ "error": reason })),
+                            started.elapsed().as_millis() as u64,
+                        ))
                         .await;
 
                         return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into());
                     }
                     Err(err) => {
-                        return Err(McpError::internal_error(
-                            format!("Policy evaluation error: {err}"),
-                            None,
-                        ));
+                        tracing::error!(error = %err, "policy evaluation error");
+                        return Err(McpError::internal_error("Policy evaluation error", None));
                     }
                 };
 
@@ -254,70 +301,46 @@ impl ServerHandler for GatewayServerHandler {
                             ACTIVITY_STATUS_OK
                         };
 
-                        let _ = audit::record_activity(NewActivityLog {
-                            user_id: gw.user_id,
-                            source: ACTIVITY_SOURCE_MCP_GATEWAY,
-                            machine_id: Some(gw.machine_id),
-                            machine_name: Some(gw.machine_name),
-                            machine_token_id: Some(gw.machine_token_id),
-                            project_id: gw.project_id,
-                            project_key: gw.project_key,
-                            agent_slug: Some(gw.agent_slug),
-                            agent_raw: gw.agent_raw,
-                            mcp_method: "tools/call",
-                            target_kind: Some(TARGET_KIND_MCP_SERVER),
-                            mcp_server_id: Some(resolved.server.id),
-                            server_slug: Some(resolved.server.slug),
-                            custom_tool_id: None,
-                            tool_name: Some(exposed_name),
+                        audit::record_activity_logged(gw.build_activity(
+                            "tools/call",
+                            Some(TARGET_KIND_MCP_SERVER),
+                            Some(resolved.server.id),
+                            Some(resolved.server.slug),
+                            Some(safe_logged_name),
                             status,
-                            request_summary: req_summary,
-                            response_summary: Some(json!({
-                                "is_error": is_error,
-                                "bytes": response_bytes,
-                            })),
-                            console_output: None,
+                            req_summary,
+                            Some(json!({ "is_error": is_error, "bytes": response_bytes })),
                             duration_ms,
-                            client_ip: gw.client_ip,
-                        })
+                        ))
                         .await;
 
                         Ok(result.into())
                     }
                     Err(err) => {
-                        let status = match &err {
-                            UpstreamMcpError::Timeout(_) => ACTIVITY_STATUS_TIMEOUT,
-                            UpstreamMcpError::AuthRequired(_) => ACTIVITY_STATUS_AUTH_ERROR,
-                            _ => ACTIVITY_STATUS_ERROR,
+                        let (status, client_err) = match &err {
+                            UpstreamMcpError::Timeout(_) => (ACTIVITY_STATUS_TIMEOUT, err.to_string()),
+                            UpstreamMcpError::AuthRequired(_) => (ACTIVITY_STATUS_AUTH_ERROR, err.to_string()),
+                            UpstreamMcpError::Internal(inner) => {
+                                tracing::error!(error = %inner, "internal error during upstream tool call");
+                                (ACTIVITY_STATUS_ERROR, "Internal gateway error".to_owned())
+                            }
+                            _ => (ACTIVITY_STATUS_ERROR, err.to_string()),
                         };
-                        let err_text = err.to_string();
 
-                        let _ = audit::record_activity(NewActivityLog {
-                            user_id: gw.user_id,
-                            source: ACTIVITY_SOURCE_MCP_GATEWAY,
-                            machine_id: Some(gw.machine_id),
-                            machine_name: Some(gw.machine_name),
-                            machine_token_id: Some(gw.machine_token_id),
-                            project_id: gw.project_id,
-                            project_key: gw.project_key,
-                            agent_slug: Some(gw.agent_slug),
-                            agent_raw: gw.agent_raw,
-                            mcp_method: "tools/call",
-                            target_kind: Some(TARGET_KIND_MCP_SERVER),
-                            mcp_server_id: Some(resolved.server.id),
-                            server_slug: Some(resolved.server.slug),
-                            custom_tool_id: None,
-                            tool_name: Some(exposed_name),
+                        audit::record_activity_logged(gw.build_activity(
+                            "tools/call",
+                            Some(TARGET_KIND_MCP_SERVER),
+                            Some(resolved.server.id),
+                            Some(resolved.server.slug),
+                            Some(safe_logged_name),
                             status,
-                            request_summary: req_summary,
-                            response_summary: Some(json!({ "error": err_text })),
-                            console_output: None,
+                            req_summary,
+                            Some(json!({ "error": client_err })),
                             duration_ms,
-                            client_ip: gw.client_ip,
-                        })
+                        ))
                         .await;
 
-                        Ok(CallToolResult::error(vec![ContentBlock::text(err_text)]).into())
+                        Ok(CallToolResult::error(vec![ContentBlock::text(client_err)]).into())
                     }
                 }
             })
@@ -332,7 +355,9 @@ pub fn build_request_gateway_service(
 ) -> StreamableHttpService<GatewayServerHandler, LocalSessionManager> {
     let mut allowed_hosts: Vec<String> = vec!["localhost".to_owned(), "127.0.0.1".to_owned(), "[::1]".to_owned()];
 
-    let app_url = laravel::config().app.url.clone();
+    let cfg = laravel::config();
+    let app_url = cfg.app.url.clone();
+    let require_2026 = cfg.section::<PlatformConfig>().mcp_require_2026;
     if let Ok(parsed) = Url::parse(&app_url)
         && let Some(host) = parsed.host_str()
     {
@@ -348,12 +373,16 @@ pub fn build_request_gateway_service(
         }
     }
 
-    let config = StreamableHttpServerConfig::default()
+    let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_allowed_hosts(allowed_hosts)
         .enforce_origin_validation()
         .with_max_request_body_bytes(MAX_GATEWAY_BODY_BYTES);
+
+    if require_2026 {
+        config = config.with_stateless_protocol_metadata_required(true);
+    }
 
     StreamableHttpService::new(
         move || Ok(GatewayServerHandler::new(laravel_ctx.clone())),

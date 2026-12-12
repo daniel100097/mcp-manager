@@ -54,8 +54,9 @@ pub fn configure() -> ApplicationBuilder {
                 .run_on_shutdown();
 
             ticks
-                .every(24.hours(), audit::prune_activity_logs_tick)
+                .every(1.hours(), audit::prune_activity_logs_tick)
                 .name("prune-activity-logs")
+                .immediately()
                 .when(|host| host.is_server());
         })
 }

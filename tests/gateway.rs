@@ -359,6 +359,134 @@ async fn unified_mcp_gateway_handles_tools_list_call_kill_switches_auto_discover
     app.tick("prune-activity-logs").await?;
     assert!(ActivityLog::find(ok_log.id).await?.is_some());
 
+    // 8. H1: Dashboard GROUP BY flow query works for all 3 pivots.
+    app.get("/?window=7d&pivot=agent").acting_as(&user).await.assert_ok();
+    app.get("/?window=7d&pivot=machine").acting_as(&user).await.assert_ok();
+    app.get("/?window=7d&pivot=project").acting_as(&user).await.assert_ok();
+
+    // 9. H2: Oversized caller tool_name is rejected and truncated to <= 255 chars in activity_logs.
+    let huge_name = "a".repeat(5000);
+    let huge_resp = app
+        .post("/mcp?agent=codex")
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": huge_name, "arguments": {} }
+        }))
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .await;
+    huge_resp.assert_ok();
+    assert_eq!(huge_resp.json()["result"]["isError"], json!(true));
+    let latest_log = ActivityLog::query()
+        .filter(ActivityLog::user_id.eq(user.id as i64))
+        .order_by(ActivityLog::id.desc())
+        .first()
+        .await?
+        .expect("denied huge tool logged");
+    assert!(latest_log.tool_name.as_deref().unwrap_or("").len() <= 255);
+
+    // 10. Browser Origin header is rejected with 403 (CSRF/DNS-rebinding defense).
+    let origin_resp = app
+        .post("/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/list", "params": {} }))
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("origin", "https://evil.example.com")
+        .await;
+    origin_resp.assert_forbidden();
+
+    // 11. M3: Disabled machine does NOT auto-discover new projects.
+    update!(machine { is_enabled: false }).await?;
+    app.post("/mcp?project=should-not-discover")
+        .json(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {} }))
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .await
+        .assert_ok();
+    app.assert_database_missing(
+        "projects",
+        json!({ "user_id": user.id, "project_key": "should-not-discover" }),
+    )
+    .await;
+
     handle.abort();
+    Ok(())
+}
+
+fn app_require_2026() -> Application {
+    app::testing::configure().with_env("MCP_REQUIRE_2026", "true").create()
+}
+
+#[laravel::test(app = app_require_2026)]
+async fn mcp_require_2026_rejects_missing_or_older_protocol_version(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+    let generated = generate_machine_token();
+    create!(MachineToken {
+        user_id: user.id,
+        machine_id: machine.id,
+        name: "Strict Token",
+        token_prefix: generated.prefix,
+        token_hash: generated.hash,
+    })
+    .await?;
+    let auth_header = format!("Bearer {}", generated.plaintext);
+
+    // Missing header -> 400
+    app.post("/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }))
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .await
+        .assert_status(400);
+
+    // Older 2025 header -> 400
+    app.post("/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
+        .header("authorization", &auth_header)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-11-25")
+        .await
+        .assert_status(400);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn prune_activity_logs_tick_deletes_rows_past_retention(app: Application) -> laravel::Result<()> {
+    use std::time::Duration;
+
+    let user = User::factory().create().await?;
+    let old_ts: laravel::time::Timestamp = (laravel::now() - Duration::from_secs(120 * 86_400)).into();
+
+    let old_log = create!(ActivityLog {
+        user_id: user.id as i64,
+        source: "mcp_gateway",
+        mcp_method: "tools/call",
+        status: ACTIVITY_STATUS_OK,
+        duration_ms: 5,
+        created_at: old_ts,
+    })
+    .await?;
+
+    let fresh_log = create!(ActivityLog {
+        user_id: user.id as i64,
+        source: "mcp_gateway",
+        mcp_method: "tools/call",
+        status: ACTIVITY_STATUS_OK,
+        duration_ms: 5,
+        created_at: laravel::now(),
+    })
+    .await?;
+
+    app.tick("prune-activity-logs").await?;
+
+    assert!(ActivityLog::find(old_log.id).await?.is_none());
+    assert!(ActivityLog::find(fresh_log.id).await?.is_some());
+
     Ok(())
 }
