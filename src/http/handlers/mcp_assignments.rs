@@ -24,8 +24,9 @@ pub struct StoreAssignmentInput {
     pub is_enabled: bool,
     #[serde(default)]
     pub agent_filter_mode: Option<String>,
+    // Optional because the "all agents" form submits an empty list, which arrives as null...
     #[serde(default)]
-    pub agent_filter_list: String,
+    pub agent_filter_list: Option<String>,
 }
 
 #[laravel::input]
@@ -100,7 +101,7 @@ pub async fn store(
         invalid!(agent_filter_mode => "Invalid agent filter mode.");
     }
 
-    let filter_list = match normalize_agent_filter_list(&[input.agent_filter_list]) {
+    let filter_list = match normalize_agent_filter_list(&[input.agent_filter_list.unwrap_or_default()]) {
         Ok(list) => list,
         Err(msg) => invalid!(agent_filter_list => msg),
     };

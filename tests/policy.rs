@@ -172,3 +172,42 @@ async fn policy_resolves_machine_project_agent_and_tool_override_precedence(_app
 
     Ok(())
 }
+
+#[laravel::test]
+async fn servers_are_assigned_to_a_machine_for_all_agents_without_an_agent_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+    let server = create!(McpServer {
+        user_id: user.id,
+        name: "YouTrack",
+        slug: "yt",
+        endpoint_url: "https://yt.example.com/mcp",
+        auth_injection_config: AuthInjectionConfig::default(),
+    })
+    .await?;
+
+    app.post("/assignments")
+        .acting_as(&user)
+        .json(json!({
+            "mcp_server_id": server.id,
+            "custom_tool_id": null,
+            "machine_id": machine.id,
+            "project_id": null,
+            "is_enabled": true,
+            "agent_filter_mode": "all",
+            "agent_filter_list": "",
+        }))
+        .await
+        .assert_redirect();
+
+    let assignment = McpAssignment::first_where(McpAssignment::machine_id.eq(machine.id))
+        .await?
+        .expect("assignment created");
+    assert_eq!(assignment.mcp_server_id, Some(server.id));
+    assert_eq!(assignment.agent_filter_mode, AGENT_FILTER_ALL);
+    assert!(assignment.agent_filter_list.is_empty());
+
+    Ok(())
+}
