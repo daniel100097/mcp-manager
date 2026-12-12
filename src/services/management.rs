@@ -287,6 +287,7 @@ async fn setup(gateway: &GatewayContext) -> laravel::Result<Value> {
             json!({
                 "slug": server.slug,
                 "name": server.name,
+                "tool_prefix": server.tool_prefix,
                 "kind": kind,
                 "enabled": server.is_enabled,
                 // Only the host: a URL's path or query may carry a secret...

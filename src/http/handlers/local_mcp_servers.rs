@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::validation::{Sometimes, invalid};
 
 use crate::actions::mcp_servers::refresh_tool_names;
+use crate::http::handlers::mcp_server_tool_prefixes::validated_tool_prefix;
 use crate::models::{
     AUTH_MODE_NONE, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, LocalServerConfig, McpServer,
     McpServerPolicy, McpTool, NEW_TOOLS_ENABLE_ALL, SYNC_STATUS_PENDING, TRANSPORT_LOCAL_STDIO, User,
@@ -25,6 +26,9 @@ pub struct StoreLocalMcpServerInput {
     #[serde(default)]
     #[validate(max_length(64))]
     pub slug: Option<String>,
+    #[serde(default)]
+    #[validate(max_length(64))]
+    pub tool_prefix: Option<String>,
     #[validate(required, max_length(512))]
     pub command: String,
     #[serde(default)]
@@ -96,6 +100,8 @@ pub async fn store(
         Err(message) => invalid!(slug => message),
     };
 
+    let tool_prefix = validated_tool_prefix(user.id, input.tool_prefix.as_deref(), None).await?;
+
     let (mut local_config, credential_id) = build_local_config(
         user.id,
         &input.command,
@@ -112,6 +118,7 @@ pub async fn store(
         user_id: user.id,
         name: &input.name,
         slug: &slug,
+        tool_prefix: &tool_prefix,
         endpoint_url: "",
         transport_mode: TRANSPORT_LOCAL_STDIO,
         auth_mode: AUTH_MODE_NONE,

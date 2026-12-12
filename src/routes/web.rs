@@ -5,8 +5,8 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     activity_logs, agent_management, auth, credentials, custom_tools, dashboard, gateway_pauses, local_mcp_servers,
     machine_connections, machine_token_secrets, machine_tokens, machines, mcp_assignments, mcp_server_links,
-    mcp_server_oauth, mcp_server_shares, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings,
-    tool_execution_uploads, tool_executions,
+    mcp_server_oauth, mcp_server_shares, mcp_server_syncs, mcp_server_tool_prefixes, mcp_servers, mcp_tools, projects,
+    settings, tool_execution_uploads, tool_executions,
 };
 
 pub fn routes(route: &mut Router) {
@@ -68,6 +68,10 @@ pub fn routes(route: &mut Router) {
             .middleware(Timeout::after(90.seconds()));
         route.post("/mcp-servers/{mcp_server}/oauth/redirect", mcp_server_oauth::redirect);
 
+        route.put(
+            "/mcp-servers/{mcp_server}/tool-prefix",
+            mcp_server_tool_prefixes::update,
+        );
         route.post("/mcp-servers/{mcp_server}/share", mcp_server_shares::store);
         route.delete("/mcp-servers/{mcp_server}/share", mcp_server_shares::destroy);
         route.post("/mcp-servers/{mcp_server}/links", mcp_server_links::store);

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::bridge::{Bridge, Options, Remote};
+use app::bridge::{Bridge, Options, Remote, detect_project};
 use app::models::{
     ACTIVITY_SOURCE_LOCAL_BRIDGE, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_OK, ActivityLog, AuthInjectionConfig,
     CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialPayload, HostAllowlist, LocalServerConfig, Machine,
@@ -262,4 +262,70 @@ fn bridge_options_prefer_flags_over_environment_and_accept_the_mcp_endpoint_url(
     let unnamed = Options::parse(["--token=mcpm_mt_flag"].map(String::from), env);
     assert!(unnamed.unwrap_err().contains("--agent"));
     assert!(Options::parse(["--url", "ftp://mcp.example.com"].map(String::from), env).is_err());
+}
+
+#[test]
+fn bridge_treats_every_worktree_of_a_repository_as_the_same_project() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("mcpm-bridge-projects-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+
+    // A repository with one linked worktree elsewhere on disk, laid out the way `git worktree add` does.
+    let repository = root.join("My App");
+    let worktree = root.join("worktrees/feature-x");
+    fs::create_dir_all(repository.join(".git/worktrees/feature-x")).unwrap();
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(repository.join(".git/worktrees/feature-x/commondir"), "../..\n").unwrap();
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", repository.join(".git/worktrees/feature-x").display()),
+    )
+    .unwrap();
+
+    let in_repository = detect_project(&repository.join("src")).expect("repository found");
+    let in_worktree = detect_project(&worktree.join("src")).expect("worktree resolved");
+    assert_eq!(in_repository.key, "my-app");
+    assert_eq!(in_worktree.key, "my-app");
+    assert_eq!(
+        in_worktree.path.canonicalize().unwrap(),
+        repository.canonicalize().unwrap()
+    );
+
+    // A submodule is a repository of its own, and a plain directory is no project at all.
+    let submodule = repository.join("vendor/lib");
+    fs::create_dir_all(repository.join(".git/modules/lib")).unwrap();
+    fs::create_dir_all(&submodule).unwrap();
+    fs::write(submodule.join(".git"), "gitdir: ../../.git/modules/lib\n").unwrap();
+    assert_eq!(
+        detect_project(&submodule).map(|project| project.key).as_deref(),
+        Some("lib")
+    );
+    fs::create_dir_all(root.join("plain")).unwrap();
+    assert_eq!(detect_project(&root.join("plain")), None);
+
+    let options = |args: &[&str]| {
+        let base = [
+            "--url",
+            "https://mcp.example.com",
+            "--token",
+            "mcpm_mt_x",
+            "--agent",
+            "codex",
+        ];
+        Options::parse(base.iter().chain(args).map(|arg| (*arg).to_owned()), |_| None).unwrap()
+    };
+    assert_eq!(options(&[]).in_directory(&worktree).project.as_deref(), Some("my-app"));
+    assert_eq!(options(&[]).in_directory(&root.join("plain")).project, None);
+    // A project given explicitly is kept.
+    assert_eq!(
+        options(&["--project", "other"])
+            .in_directory(&worktree)
+            .project
+            .as_deref(),
+        Some("other")
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }

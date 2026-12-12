@@ -7,11 +7,19 @@ use laravel::testing::prelude::*;
 use rmcp::model::Tool;
 use serde_json::{Map, json};
 
+/// Names tools of servers without a tool prefix, given as `(server slug, tool)`.
 fn names(tools: &[(&str, &str)], taken: &[&str]) -> Vec<String> {
+    let unprefixed: Vec<(&str, &str, &str)> = tools.iter().map(|(slug, tool)| (*slug, "", *tool)).collect();
+    names_with_prefixes(&unprefixed, taken)
+}
+
+/// Names tools given as `(server slug, tool prefix, tool)`.
+fn names_with_prefixes(tools: &[(&str, &str, &str)], taken: &[&str]) -> Vec<String> {
     let to_name: Vec<NamedTool<'_>> = tools
         .iter()
-        .map(|(server_slug, upstream_name)| NamedTool {
+        .map(|(server_slug, tool_prefix, upstream_name)| NamedTool {
             server_slug,
+            tool_prefix,
             upstream_name,
         })
         .collect();
@@ -70,6 +78,35 @@ fn tools_keep_their_own_name_unless_several_servers_have_it() {
 
     // A name that is in use elsewhere counts like a second tool of that name.
     assert_eq!(names(&[("vault", "echo")], &["echo"]), ["vault__echo"]);
+}
+
+#[test]
+fn a_server_with_a_tool_prefix_has_all_its_tools_named_after_it() {
+    assert_eq!(
+        names_with_prefixes(
+            &[
+                ("playwright", "pw", "browser_navigate"),
+                ("playwright", "pw", "browser_click"),
+                // SigNoz names its tools itself, so it is left without a prefix.
+                ("signoz", "", "signoz_aggregate_traces"),
+                // A prefixed tool never competes with an unprefixed one of the same name.
+                ("other_browser", "", "browser_click"),
+            ],
+            &[]
+        ),
+        [
+            "pw__browser_navigate",
+            "pw__browser_click",
+            "signoz_aggregate_traces",
+            "browser_click"
+        ]
+    );
+
+    // A long prefix gives way to the tool name like a slug does.
+    assert_eq!(
+        names_with_prefixes(&[("nb", "hostunlimited_netbird", "netbird_api_request")], &[]),
+        ["hostunlimited__netbird_api_request"]
+    );
 }
 
 #[test]
@@ -171,6 +208,83 @@ async fn syncing_renames_tools_stored_under_the_old_prefixed_names(_app: Applica
     // Names that already follow the rules are left alone.
     save_listed_tools(netbird.clone(), listed(&tools), None).await?;
     assert_eq!(tool_names(&netbird).await?, ["list_peers", "netbird_api_request"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_servers_tool_prefix_is_set_changed_and_cleared_on_the_server(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let playwright = server(&user, "playwright").await?;
+    let other = server(&user, "tracker").await?;
+    save_listed_tools(playwright.clone(), listed(&["browser_click", "browser_navigate"]), None).await?;
+    assert_eq!(tool_names(&playwright).await?, ["browser_click", "browser_navigate"]);
+
+    for rejected in ["custom", "9lives", "mcp-manager"] {
+        app.put(format!("/mcp-servers/{}/tool-prefix", playwright.id))
+            .acting_as(&user)
+            .form([("tool_prefix", rejected)])
+            .await
+            .assert_invalid(&["tool_prefix"]);
+    }
+
+    app.put(format!("/mcp-servers/{}/tool-prefix", playwright.id))
+        .acting_as(&user)
+        .form([("tool_prefix", "PW")])
+        .await
+        .assert_redirect();
+    assert_eq!(McpServer::find_or_fail(playwright.id).await?.tool_prefix, "pw");
+    assert_eq!(
+        tool_names(&playwright).await?,
+        ["pw__browser_click", "pw__browser_navigate"]
+    );
+
+    // Tools found later get the prefix as well.
+    save_listed_tools(
+        McpServer::find_or_fail(playwright.id).await?,
+        listed(&["browser_click", "browser_navigate", "browser_type"]),
+        None,
+    )
+    .await?;
+    assert_eq!(tool_names(&playwright).await?[2], "pw__browser_type");
+
+    // A prefix tells servers apart, so two servers can not share one.
+    app.put(format!("/mcp-servers/{}/tool-prefix", other.id))
+        .acting_as(&user)
+        .form([("tool_prefix", "pw")])
+        .await
+        .assert_invalid(&["tool_prefix"]);
+
+    let stranger = User::factory().create().await?;
+    app.put(format!("/mcp-servers/{}/tool-prefix", playwright.id))
+        .acting_as(&stranger)
+        .form([("tool_prefix", "mine")])
+        .await
+        .assert_not_found();
+
+    app.put(format!("/mcp-servers/{}/tool-prefix", playwright.id))
+        .acting_as(&user)
+        .form([("tool_prefix", "")])
+        .await
+        .assert_redirect();
+    assert_eq!(McpServer::find_or_fail(playwright.id).await?.tool_prefix, "");
+    assert_eq!(tool_names(&playwright).await?[0], "browser_click");
+
+    // The prefix can also be given when the server is added.
+    app.post("/mcp-servers")
+        .acting_as(&user)
+        .form([
+            ("name", "Grafana"),
+            ("endpoint_url", "https://grafana.example.com/mcp"),
+            ("auth_mode", "none"),
+            ("tool_prefix", "graf"),
+        ])
+        .await
+        .assert_redirect();
+    let grafana = McpServer::first_where(McpServer::slug.eq("grafana"))
+        .await?
+        .expect("server created");
+    assert_eq!(grafana.tool_prefix, "graf");
 
     Ok(())
 }

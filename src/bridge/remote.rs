@@ -213,14 +213,7 @@ fn identity_headers(options: &Options) -> Result<HeaderMap, RemoteError> {
     let optional = [
         ("x-mcp-agent", Some(options.agent.clone())),
         ("x-mcp-project", options.project.clone()),
-        (
-            "x-mcp-project-path",
-            options
-                .project
-                .as_ref()
-                .and_then(|_| std::env::current_dir().ok())
-                .map(|dir| dir.display().to_string()),
-        ),
+        ("x-mcp-project-path", options.project_path.clone()),
     ];
     for (name, value) in optional {
         // A workspace path with non-ASCII characters is only a display hint, so it is skipped rather than fatal...

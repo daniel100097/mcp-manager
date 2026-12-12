@@ -1,4 +1,8 @@
+use std::path::Path;
+
 use url::Url;
+
+use super::project::detect_project;
 
 pub const USAGE: &str = "\
 Usage: mcp-manager bridge [OPTIONS]
@@ -10,7 +14,8 @@ Options:
   --url <URL>        mcp-manager base URL             [env: MCP_MANAGER_URL]
   --token <TOKEN>    Machine token                    [env: MCP_MANAGER_TOKEN]
   --agent <NAME>     Name of the agent, e.g. codex    [env: MCP_MANAGER_AGENT]
-  --project <KEY>    Project key for this workspace   [env: MCP_MANAGER_PROJECT]
+  --project <KEY>    Project key; by default the git repository's name, the
+                     same for all of its worktrees   [env: MCP_MANAGER_PROJECT]
   -h, --help         Print this help";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +26,8 @@ pub struct Options {
     /// Who the remote attributes this bridge's calls to. It refuses clients it cannot name.
     pub agent: String,
     pub project: Option<String>,
+    /// Where the project lives on this machine, shown next to the project on the remote.
+    pub project_path: Option<String>,
 }
 
 impl Options {
@@ -78,7 +85,21 @@ impl Options {
             token,
             agent,
             project: setting(project, "MCP_MANAGER_PROJECT"),
+            project_path: None,
         })
+    }
+
+    /// Fills in the project from the repository containing `directory` unless one was given. Linked
+    /// worktrees count as their repository, so they do not show up as projects of their own.
+    pub fn in_directory(mut self, directory: &Path) -> Self {
+        let repository = detect_project(directory);
+
+        self.project_path = repository
+            .as_ref()
+            .map(|repository| repository.path.display().to_string())
+            .or_else(|| self.project.as_ref().map(|_| directory.display().to_string()));
+        self.project = self.project.or(repository.map(|repository| repository.key));
+        self
     }
 }
 

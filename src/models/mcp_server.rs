@@ -95,6 +95,9 @@ pub struct McpServer {
     pub user_id: u64,
     pub name: String,
     pub slug: String,
+    /// Put in front of this server\'s tool names as `<prefix>__<tool>`. Empty for no prefix.
+    #[default]
+    pub tool_prefix: String,
     pub endpoint_url: String,
     #[default]
     pub transport_mode: String,
@@ -329,24 +332,27 @@ pub fn sanitize_tool_segment(raw: &str) -> String {
     if trimmed.is_empty() { "tool".to_owned() } else { trimmed }
 }
 
-/// A tool to name for the gateway: its server's slug and the name that server gave it.
+/// A tool to name for the gateway: its server's slug and tool prefix, and the name that server gave it.
 pub struct NamedTool<'a> {
     pub server_slug: &'a str,
+    pub tool_prefix: &'a str,
     pub upstream_name: &'a str,
 }
 
-/// Names tools for the gateway (`^[a-z0-9_]{1,40}$`, unique). A tool keeps its own name while no other
-/// tool shares it, and tools sharing a name all get their server's slug in front: `<slug>__<tool>`.
-/// `taken` holds names that are already in use elsewhere.
+/// Names tools for the gateway (`^[a-z0-9_]{1,40}$`, unique). A server with a tool prefix has its tools
+/// named `<prefix>__<tool>`. Without one, a tool keeps its own name, unless several unprefixed tools
+/// share that name: then each gets its server's slug in front. `taken` holds names in use elsewhere.
 pub fn exposed_tool_names(tools: &[NamedTool<'_>], taken: &HashSet<String>) -> Vec<String> {
     let own_names: Vec<String> = tools
         .iter()
         .map(|tool| sanitize_tool_segment(tool.upstream_name))
         .collect();
 
-    let mut shared_by: HashMap<&str, usize> = HashMap::new();
-    for name in &own_names {
-        *shared_by.entry(name).or_default() += 1;
+    let mut unprefixed_with_name: HashMap<&str, usize> = HashMap::new();
+    for (tool, own_name) in tools.iter().zip(&own_names) {
+        if tool.tool_prefix.is_empty() {
+            *unprefixed_with_name.entry(own_name).or_default() += 1;
+        }
     }
 
     let mut used = taken.clone();
@@ -354,12 +360,16 @@ pub fn exposed_tool_names(tools: &[NamedTool<'_>], taken: &HashSet<String>) -> V
         .iter()
         .zip(&own_names)
         .map(|(tool, own_name)| {
-            let is_free =
-                shared_by[own_name.as_str()] == 1 && own_name.len() <= MAX_EXPOSED_NAME_LEN && !used.contains(own_name);
-            let name = if is_free {
+            let keeps_own_name = tool.tool_prefix.is_empty()
+                && unprefixed_with_name[own_name.as_str()] == 1
+                && own_name.len() <= MAX_EXPOSED_NAME_LEN
+                && !used.contains(own_name);
+            let name = if keeps_own_name {
                 own_name.clone()
-            } else {
+            } else if tool.tool_prefix.is_empty() {
                 generate_exposed_name(tool.server_slug, tool.upstream_name, &used)
+            } else {
+                generate_exposed_name(tool.tool_prefix, tool.upstream_name, &used)
             };
             used.insert(name.clone());
             name

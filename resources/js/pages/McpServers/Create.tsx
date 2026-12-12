@@ -23,10 +23,18 @@ function LocalServerForm({ credentials }: Props) {
 
                     <Field
                         label="Slug"
-                        hint="Put in front of a tool's name (`slug__tool`) only when another of your servers has a tool of the same name. Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from name."
+                        hint="Identifies the server. Starts with a letter, up to 24 chars (`a-z`, `0-9`, `_`). Leave blank to derive from name."
                         error={errors.slug}
                     >
                         <Input name="slug" placeholder="notes" className="font-mono" />
+                    </Field>
+
+                    <Field
+                        label="Tool name prefix"
+                        hint="Optional. With a prefix, this server's tools are named `prefix__tool`; without one they keep their own names."
+                        error={errors.tool_prefix}
+                    >
+                        <Input name="tool_prefix" placeholder="none" className="font-mono" />
                     </Field>
 
                     <LocalServerFields credentials={credentials} errors={errors} />
@@ -129,6 +137,21 @@ export default function McpServersCreate({ credentials }: Props) {
                                     Leave blank to derive from name.
                                 </p>
                                 <FieldError message={errors.slug} />
+                            </div>
+
+                            <div className="sm:col-span-2">
+                                <label
+                                    htmlFor="tool_prefix"
+                                    className="mb-1.5 block text-[13px] font-medium text-zinc-800"
+                                >
+                                    Tool name prefix
+                                </label>
+                                <Input id="tool_prefix" name="tool_prefix" placeholder="none" className="font-mono" />
+                                <p className="mt-1 text-xs text-zinc-400">
+                                    Optional. With a prefix, this server's tools are named `prefix__tool`; without one
+                                    they keep their own names.
+                                </p>
+                                <FieldError message={errors.tool_prefix} />
                             </div>
 
                             <div className="sm:col-span-2">

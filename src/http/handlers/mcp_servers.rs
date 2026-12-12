@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::actions::mcp_servers::refresh_tool_names;
 use crate::config::services::PlatformConfig;
+use crate::http::handlers::mcp_server_tool_prefixes::validated_tool_prefix;
 use crate::jobs::SyncMcpToolsJob;
 use crate::models::{
     AUTH_MODE_BEARER_TOKEN, AUTH_MODE_CUSTOM_HEADER, AUTH_MODE_NONE, AUTH_MODE_OAUTH2, AUTH_MODE_QUERY_PARAM,
@@ -30,6 +31,9 @@ pub struct StoreMcpServerInput {
     #[serde(default)]
     #[validate(max_length(64))]
     pub slug: Option<String>,
+    #[serde(default)]
+    #[validate(max_length(64))]
+    pub tool_prefix: Option<String>,
     #[validate(required, max_length(1024))]
     pub endpoint_url: String,
     #[validate(required)]
@@ -129,6 +133,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "id": server.id,
                 "name": server.name,
                 "slug": server.slug,
+                "tool_prefix": server.tool_prefix,
                 "endpoint_url": server.endpoint_url,
                 "transport_mode": server.transport_mode,
                 "local_config": server.local_config,
@@ -201,6 +206,8 @@ pub async fn store(
         Err(msg) => invalid!(slug => msg),
     };
 
+    let tool_prefix = validated_tool_prefix(user.id, input.tool_prefix.as_deref(), None).await?;
+
     let extra_headers = parse_and_validate_extra_headers(input.extra_headers_json.as_deref(), &input.auth_mode)?;
     let auth_injection = build_and_validate_auth_injection_config(
         &input.auth_mode,
@@ -260,6 +267,7 @@ pub async fn store(
             user_id: user.id,
             name: &input.name,
             slug: &slug,
+            tool_prefix: &tool_prefix,
             endpoint_url: input.endpoint_url.trim(),
             auth_mode: &input.auth_mode,
             credential_id: credential_id,

@@ -21,6 +21,8 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 pub struct LocalServerLaunch {
     pub id: u64,
     pub slug: String,
+    #[serde(default)]
+    pub tool_prefix: String,
     pub name: String,
     pub command: String,
     #[serde(default)]
@@ -145,8 +147,8 @@ impl LocalServers {
         }
     }
 
-    /// The tools of running local-only servers under the names the agent calls them by. Like on the
-    /// gateway, a tool keeps its own name unless a tool in `taken` or another local-only tool has it too.
+    /// The tools of running local-only servers under the names the agent calls them by, built from each
+    /// server's tool prefix like on the gateway and kept clear of the `taken` names.
     pub fn private_tools(&self, taken: &HashSet<String>) -> Vec<PrivateTool> {
         let mut servers: Vec<Arc<RunningServer>> = self
             .running()
@@ -164,6 +166,7 @@ impl LocalServers {
             .iter()
             .map(|(server, tool)| NamedTool {
                 server_slug: &server.launch.slug,
+                tool_prefix: &server.launch.tool_prefix,
                 upstream_name: &tool.name,
             })
             .collect();

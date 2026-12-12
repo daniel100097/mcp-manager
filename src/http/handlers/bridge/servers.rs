@@ -12,6 +12,7 @@ use crate::services::policy;
 struct LocalServerLaunch {
     id: u64,
     slug: String,
+    tool_prefix: String,
     name: String,
     command: String,
     args: Vec<String>,
@@ -57,6 +58,7 @@ async fn launch_config(server: McpServer) -> laravel::Result<Option<LocalServerL
     Ok(Some(LocalServerLaunch {
         id: server.id,
         slug: server.slug,
+        tool_prefix: server.tool_prefix,
         name: server.name,
         command: config.command,
         args: config.args,

@@ -98,11 +98,16 @@ pub async fn record_sync_error(mcp_server_id: u64, message: &str) -> laravel::Re
     Ok(())
 }
 
-/// Renames the user's MCP tools to what the naming rules give them now: their own name, or their
-/// server's slug in front where several of the user's servers have a tool of that name.
+/// Renames the user's MCP tools to what the naming rules give them now: their server's tool prefix in
+/// front, or their own name where the server has none.
 pub async fn refresh_tool_names(user_id: u64) -> laravel::Result<()> {
-    let servers = McpServer::query().filter(McpServer::user_id.eq(user_id)).get().await?;
-    let slugs: HashMap<u64, String> = servers.into_iter().map(|server| (server.id, server.slug)).collect();
+    let servers: HashMap<u64, McpServer> = McpServer::query()
+        .filter(McpServer::user_id.eq(user_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|server| (server.id, server))
+        .collect();
 
     let tools = McpTool::query()
         .filter(McpTool::user_id.eq(user_id))
@@ -111,9 +116,13 @@ pub async fn refresh_tool_names(user_id: u64) -> laravel::Result<()> {
         .await?;
     let to_name: Vec<NamedTool<'_>> = tools
         .iter()
-        .map(|tool| NamedTool {
-            server_slug: slugs.get(&tool.mcp_server_id).map_or("server", String::as_str),
-            upstream_name: &tool.upstream_name,
+        .map(|tool| {
+            let server = servers.get(&tool.mcp_server_id);
+            NamedTool {
+                server_slug: server.map_or("server", |server| server.slug.as_str()),
+                tool_prefix: server.map_or("", |server| server.tool_prefix.as_str()),
+                upstream_name: &tool.upstream_name,
+            }
         })
         .collect();
     let names = exposed_tool_names(&to_name, &HashSet::new());

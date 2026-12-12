@@ -17,6 +17,7 @@ pub mod mcp_server_links;
 pub mod mcp_server_oauth;
 pub mod mcp_server_shares;
 pub mod mcp_server_syncs;
+pub mod mcp_server_tool_prefixes;
 pub mod mcp_servers;
 pub mod mcp_tools;
 pub mod projects;

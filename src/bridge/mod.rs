@@ -3,6 +3,7 @@
 
 mod local;
 mod options;
+mod project;
 mod remote;
 mod server;
 
@@ -13,6 +14,7 @@ use rmcp::ServiceExt;
 
 pub use local::{LocalServerLaunch, LocalServers};
 pub use options::Options;
+pub use project::{DetectedProject, detect_project};
 pub use remote::{Authorization, Outcome, Remote, RemoteError};
 pub use server::Bridge;
 
@@ -53,6 +55,14 @@ pub fn run(args: Vec<String>) -> ExitCode {
 }
 
 async fn serve(options: Options) -> Result<(), String> {
+    let options = match std::env::current_dir() {
+        Ok(directory) => options.in_directory(&directory),
+        Err(_) => options,
+    };
+    if let Some(project) = &options.project {
+        eprintln!("mcp-manager bridge: project `{project}`");
+    }
+
     let remote = Remote::connect(&options).await.map_err(|err| err.to_string())?;
     let bridge = Bridge::new(Arc::new(remote));
 

@@ -150,6 +150,7 @@ export interface McpServer {
     user_id?: number;
     name: string;
     slug: string;
+    tool_prefix?: string;
     endpoint_url: string;
     transport_mode?: string;
     local_config?: LocalServerConfig | null;

@@ -270,6 +270,39 @@ export default function McpServersShow({
                 </div>
             </div>
 
+            <Card
+                title="Tool name prefix"
+                description="Optional. With a prefix, this server's tools are named prefix__tool, for example pw__browser_navigate. Without one they keep their own names."
+            >
+                <Form
+                    action={`/mcp-servers/${server.id}/tool-prefix`}
+                    method="put"
+                    className="flex flex-wrap items-start gap-3 px-5 pb-5"
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <div className="min-w-0 flex-1 sm:max-w-xs">
+                                <Input
+                                    name="tool_prefix"
+                                    aria-label="Tool name prefix"
+                                    defaultValue={server.tool_prefix ?? ''}
+                                    placeholder="none"
+                                    className="font-mono"
+                                />
+                                {errors.tool_prefix && (
+                                    <p role="alert" className="mt-1 text-xs text-danger">
+                                        {errors.tool_prefix}
+                                    </p>
+                                )}
+                            </div>
+                            <Button type="submit" disabled={processing}>
+                                {processing ? 'Saving…' : 'Save prefix'}
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            </Card>
+
             {!isLocal && !isLinked && (
                 <div className="flex items-center justify-between gap-4 rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
                     <div className="min-w-0">
