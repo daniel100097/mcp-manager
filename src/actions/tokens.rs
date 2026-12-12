@@ -27,7 +27,13 @@ pub async fn issue_machine_token(
         }
     }
 
-    let bound_agent_slug = input.bound_agent_slug.as_deref().and_then(normalize_agent_slug);
+    let bound_agent_slug = match input.bound_agent_slug.as_deref() {
+        Some(raw) => match normalize_agent_slug(raw) {
+            Some(slug) => Some(slug),
+            None => invalid!(bound_agent_slug => "Enter a valid agent identifier."),
+        },
+        None => None,
+    };
 
     let generated = generate_machine_token();
 

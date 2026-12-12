@@ -54,3 +54,73 @@ async fn users_cannot_bind_another_users_project_to_a_token(app: Application) ->
 
     Ok(())
 }
+
+#[laravel::test]
+async fn invalid_agent_lock_fails_validation(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+
+    app.post(format!("/machines/{}/tokens", machine.id))
+        .acting_as(&user)
+        .form([("name", "Bad Agent"), ("bound_agent_slug", "!!!")])
+        .await
+        .assert_invalid(&["bound_agent_slug"]);
+
+    app.assert_database_count("machine_tokens", 0).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn cross_tenant_token_and_connect_routes_return_404_and_db_enforces_composite_fk(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::models::generate_machine_token;
+    use laravel::db;
+    use laravel::model::create;
+
+    let alice = User::factory().create().await?;
+    let bob = User::factory().create().await?;
+    let alice_machine = Machine::factory().for_(Machine::user, &alice).create().await?;
+    let generated = generate_machine_token();
+    let alice_token = create!(MachineToken {
+        user_id: alice.id,
+        machine_id: alice_machine.id,
+        name: "Alice Token",
+        token_prefix: generated.prefix,
+        token_hash: generated.hash,
+    })
+    .await?;
+
+    app.post(format!("/machines/{}/tokens", alice_machine.id))
+        .acting_as(&bob)
+        .form([("name", "Hijack")])
+        .await
+        .assert_not_found();
+
+    app.delete(format!("/machine-tokens/{}", alice_token.id))
+        .acting_as(&bob)
+        .await
+        .assert_not_found();
+
+    app.get(format!("/machines/{}/connect", alice_machine.id))
+        .acting_as(&bob)
+        .await
+        .assert_not_found();
+
+    // Prove SQLite foreign_keys=on + composite FK blocks cross-tenant rows even at DB layer.
+    let bad = generate_machine_token();
+    let err = create!(MachineToken {
+        user_id: bob.id,
+        machine_id: alice_machine.id,
+        name: "DB Cross Tenant",
+        token_prefix: bad.prefix,
+        token_hash: bad.hash,
+    })
+    .await
+    .expect_err("composite FK must reject mismatched user_id/machine_id");
+
+    assert!(db::is_foreign_key_violation(&err));
+
+    Ok(())
+}

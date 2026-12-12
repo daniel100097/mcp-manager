@@ -120,11 +120,13 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, project: Project)
     let user_id = user.id;
 
     db::transaction(async |_tx| {
-        // Clear nullable bound_project_id on tokens before deleting to satisfy composite FK.
+        // Revoke any tokens locked to this project before clearing bound_project_id
+        // so deleting a project never widens a restricted token into an unrestricted one.
         update!(
             MachineToken::query().filter(
                 MachineToken::user_id.eq(user_id) & MachineToken::bound_project_id.eq(project_id)
             ) {
+                revoked_at: Some(laravel::now()),
                 bound_project_id: None::<u64>,
             }
         )

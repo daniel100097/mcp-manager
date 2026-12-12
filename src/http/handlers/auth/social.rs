@@ -9,25 +9,22 @@ use crate::http::handlers::dashboard;
 use crate::http::handlers::settings::profile;
 use crate::models::User;
 
-pub async fn redirect(Params(provider): Params<Provider>, auth: Auth<User>) -> laravel::Result<Redirect> {
-    if auth.user().await?.is_some() {
-        return Ok(redirect!(dashboard::show));
-    }
-
+pub async fn redirect(Params(provider): Params<Provider>) -> laravel::Result<Redirect> {
     social::redirect(provider)
 }
 
 pub async fn callback(Params(provider): Params<Provider>, auth: Auth<User>) -> laravel::Result<Redirect> {
     let profile_data = match social::user(provider).await {
         Ok(user) => user,
-        Err(_) => {
+        Err(social::Error::Denied) => {
             if auth.user().await?.is_some() {
-                inertia::flash("toast", "SSO linking was cancelled or failed.")?;
+                inertia::flash("toast", "SSO linking was cancelled.")?;
                 return Ok(redirect!(profile::show));
             }
 
-            return Ok(redirect!(login::show).with("status", "Sign-in was cancelled or could not be verified."));
+            return Ok(redirect!(login::show).with("status", "Sign-in was cancelled."));
         }
+        Err(error) => return Err(error.into()),
     };
 
     if let Some(current_user) = auth.user().await? {

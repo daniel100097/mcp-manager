@@ -14,14 +14,14 @@ pub fn configure() -> ApplicationBuilder {
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {
-            app.social().extend("oidc", |config| {
-                let oidc = config.section::<OidcConfig>();
-                OidcSso {
+            let oidc = app.config().section::<OidcConfig>().clone();
+            if oidc.is_configured() {
+                app.social().extend("oidc", move |_| OidcSso {
                     authorize_url: oidc.authorize_url.clone(),
                     token_url: oidc.token_url.clone(),
                     userinfo_url: oidc.userinfo_url.clone(),
-                }
-            });
+                });
+            }
         })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

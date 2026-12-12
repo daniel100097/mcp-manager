@@ -11,16 +11,8 @@ impl inertia::Middleware for HandleInertiaRequests {
         let user: Option<User> = request.user().await?;
 
         let (auth_user, counts) = if let Some(user) = user {
-            let machines_count = Machine::query()
-                .filter(Machine::user_id.eq(user.id))
-                .count()
-                .await
-                .unwrap_or(0);
-            let projects_count = Project::query()
-                .filter(Project::user_id.eq(user.id))
-                .count()
-                .await
-                .unwrap_or(0);
+            let machines_count = Machine::query().filter(Machine::user_id.eq(user.id)).count().await?;
+            let projects_count = Project::query().filter(Project::user_id.eq(user.id)).count().await?;
 
             (
                 Some(json!({

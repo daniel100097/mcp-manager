@@ -50,7 +50,7 @@ export function ConnectSnippets({
         case 'claude-code':
             title = 'Claude Code (.mcp.json or CLI)';
             snippet = useEnvVar
-                ? `${envExport}\n\nclaude mcp add --transport http mcpm "${url}" \\\n  --header "Authorization: Bearer \${MCP_MANAGER_TOKEN}"`
+                ? `${envExport}\n\nclaude mcp add --transport http mcpm "${url}" \\\n  --header 'Authorization: Bearer \${MCP_MANAGER_TOKEN}'`
                 : `claude mcp add --transport http mcpm "${url}" \\\n  --header "Authorization: Bearer ${tokenValue}"`;
             break;
         case 'codex':

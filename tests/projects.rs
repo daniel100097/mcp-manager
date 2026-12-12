@@ -44,6 +44,10 @@ async fn users_can_create_update_and_delete_projects(app: Application) -> larave
         .await?
         .expect("token still exists");
     assert!(token.bound_project_id.is_none());
+    assert!(
+        token.revoked_at.is_some(),
+        "tokens locked to a deleted project must be revoked"
+    );
 
     Ok(())
 }

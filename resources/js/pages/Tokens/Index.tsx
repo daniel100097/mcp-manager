@@ -168,6 +168,9 @@ export default function TokensIndex({ tokens, machines, projects, mcp_url }: Pro
                                         </code>
                                         {token.revoked_at ? (
                                             <Badge tone="red">Revoked</Badge>
+                                        ) : token.expires_at &&
+                                          new Date(token.expires_at).getTime() <= Date.now() ? (
+                                            <Badge tone="amber">Expired</Badge>
                                         ) : (
                                             <Badge tone="green">Active</Badge>
                                         )}

@@ -37,11 +37,7 @@ impl PlatformConfig {
             .collect()
     }
 
-    pub fn is_registration_allowed_for(&self, email: &str) -> bool {
-        if !self.allow_registration {
-            return false;
-        }
-
+    pub fn is_email_domain_allowed(&self, email: &str) -> bool {
         let domains: Vec<String> = self
             .allowed_registration_domains
             .split(',')
@@ -59,6 +55,10 @@ impl PlatformConfig {
 
         let domain = domain.to_ascii_lowercase();
         domains.iter().any(|allowed| allowed == &domain)
+    }
+
+    pub fn is_registration_allowed_for(&self, email: &str) -> bool {
+        self.allow_registration && self.is_email_domain_allowed(email)
     }
 }
 
@@ -97,7 +97,13 @@ impl OidcConfig {
     }
 
     pub fn normalized_issuer(&self) -> String {
-        self.issuer_url.trim().trim_end_matches('/').to_owned()
+        let trimmed = self.issuer_url.trim().trim_end_matches('/');
+        if let Ok(mut parsed) = url::Url::parse(trimmed) {
+            let _ = parsed.set_host(parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref());
+            parsed.as_str().trim_end_matches('/').to_owned()
+        } else {
+            trimmed.to_ascii_lowercase()
+        }
     }
 }
 

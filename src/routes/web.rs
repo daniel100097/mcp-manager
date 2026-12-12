@@ -1,4 +1,4 @@
-use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::auth::{Authenticate, RedirectIfAuthenticated, RequireVerifiedEmail};
 use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
@@ -24,7 +24,9 @@ pub fn routes(route: &mut Router) {
             .post("/forgot-password", auth::passwords::send_reset_link)
             .middleware(Throttle::per_minute(5).bucket("password-reset"));
         route.get("/reset-password/{token}", auth::passwords::show_reset_password);
-        route.post("/reset-password", auth::passwords::reset_password);
+        route
+            .post("/reset-password", auth::passwords::reset_password)
+            .middleware(Throttle::per_minute(5).bucket("password-reset-submit"));
 
         route.get("/auth/{provider}/redirect", auth::social::redirect);
     });
@@ -40,36 +42,40 @@ pub fn routes(route: &mut Router) {
             .get("/verify-email/{id}/{hash}", auth::verification::verify)
             .middleware(Throttle::per_minute(6).bucket("verification-verify"));
 
-        route.get("/", dashboard::show);
+        route.middleware(RequireVerifiedEmail).group(|route| {
+            route.get("/", dashboard::show);
 
-        route.post("/gateway/pause", gateway_pauses::store);
-        route.delete("/gateway/pause", gateway_pauses::destroy);
+            route.post("/gateway/pause", gateway_pauses::store);
+            route.delete("/gateway/pause", gateway_pauses::destroy);
 
-        route.get("/machines", machines::index);
-        route.post("/machines", machines::store);
-        route.get("/machines/{machine}", machines::show);
-        route.patch("/machines/{machine}", machines::update);
-        route.delete("/machines/{machine}", machines::destroy);
-        route.get("/machines/{machine}/connect", machine_connections::show);
+            route.get("/machines", machines::index);
+            route.post("/machines", machines::store);
+            route.get("/machines/{machine}", machines::show);
+            route.patch("/machines/{machine}", machines::update);
+            route.delete("/machines/{machine}", machines::destroy);
+            route.get("/machines/{machine}/connect", machine_connections::show);
 
-        route.get("/tokens", machine_tokens::index);
-        route.post("/machines/{machine}/tokens", machine_tokens::store);
-        route.delete("/machine-tokens/{machine_token}", machine_tokens::destroy);
+            route.get("/tokens", machine_tokens::index);
+            route.post("/machines/{machine}/tokens", machine_tokens::store);
+            route.delete("/machine-tokens/{machine_token}", machine_tokens::destroy);
 
-        route.get("/projects", projects::index);
-        route.post("/projects", projects::store);
-        route.get("/projects/{project}", projects::show);
-        route.patch("/projects/{project}", projects::update);
-        route.delete("/projects/{project}", projects::destroy);
+            route.get("/projects", projects::index);
+            route.post("/projects", projects::store);
+            route.get("/projects/{project}", projects::show);
+            route.patch("/projects/{project}", projects::update);
+            route.delete("/projects/{project}", projects::destroy);
 
-        route.get("/settings/profile", settings::profile::show);
-        route.patch("/settings/profile", settings::profile::update);
-        route.put("/settings/password", settings::profile::update_password);
-        route.get(
-            "/settings/identities/{provider}/redirect",
-            settings::identities::redirect,
-        );
-        route.delete("/settings/identities/{user_identity}", settings::identities::destroy);
+            route.get("/settings/profile", settings::profile::show);
+            route.patch("/settings/profile", settings::profile::update);
+            route
+                .put("/settings/password", settings::profile::update_password)
+                .middleware(Throttle::per_minute(5).bucket("password-update"));
+            route.get(
+                "/settings/identities/{provider}/redirect",
+                settings::identities::redirect,
+            );
+            route.delete("/settings/identities/{user_identity}", settings::identities::destroy);
+        });
     });
 
     route.fallback(async || laravel::abort(404));
