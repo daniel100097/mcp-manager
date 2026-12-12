@@ -1,7 +1,12 @@
 import { Form, Head, router } from '@inertiajs/react';
 import { ExternalLink, Play, RefreshCw, Search, Settings2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { LocalServerFields, formatLocalCommand, isLocalServer } from '../../components/LocalServerFields';
+import {
+    LocalServerFields,
+    formatLocalCommand,
+    isLocalOnlyServer,
+    isLocalServer,
+} from '../../components/LocalServerFields';
 import ToolTesterDrawer, { type TestableTool } from '../../components/ToolTesterDrawer';
 import {
     Badge,
@@ -105,6 +110,7 @@ export default function McpServersShow({
     };
 
     const isLocal = isLocalServer(server);
+    const isLocalOnly = isLocalOnlyServer(server);
     const isLinked = shared_from !== null;
     const sharedByLabel = `Shared by ${shared_from?.owner_name ?? 'another user'}`;
     const activeTools = tools.filter((t) => !t.is_removed_upstream);
@@ -140,11 +146,11 @@ export default function McpServersShow({
                 }
                 badges={
                     <>
-                        {isLocal && <Badge tone="blue">Local</Badge>}
+                        {isLocal && <Badge tone="blue">{isLocalOnly ? 'Local only' : 'Local'}</Badge>}
                         {isLinked && <Badge tone="blue">{sharedByLabel}</Badge>}
                         {server.is_shared && <Badge tone="blue">Shared with all users</Badge>}
                         {!server.is_enabled && <Badge tone="red">Disabled</Badge>}
-                        <Badge tone={syncInfo.tone}>{syncInfo.label}</Badge>
+                        {!isLocalOnly && <Badge tone={syncInfo.tone}>{syncInfo.label}</Badge>}
                         {server.detected_protocol_version && (
                             <Badge tone="neutral">MCP {server.detected_protocol_version}</Badge>
                         )}
@@ -242,19 +248,23 @@ export default function McpServersShow({
                 <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
                     <div className="text-xs text-zinc-500">Discovered tools</div>
                     <div className="mt-1 text-sm font-medium text-zinc-950">
-                        {activeTools.filter((t) => t.is_enabled).length} enabled of {activeTools.length}
+                        {isLocalOnly
+                            ? 'Not reported'
+                            : `${activeTools.filter((t) => t.is_enabled).length} enabled of ${activeTools.length}`}
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-500">
-                        {removedTools.length > 0
-                            ? `${removedTools.length} removed upstream`
-                            : 'All synced tools active upstream'}
+                        {isLocalOnly
+                            ? 'Tools stay on the machine'
+                            : removedTools.length > 0
+                              ? `${removedTools.length} removed upstream`
+                              : 'All synced tools active upstream'}
                     </div>
                 </div>
 
                 <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-500">Last synced</div>
+                    <div className="text-xs text-zinc-500">{isLocalOnly ? 'Activity' : 'Last synced'}</div>
                     <div className="mt-1 text-sm font-medium text-zinc-950">
-                        {formatRelativeTime(server.last_synced_at)}
+                        {isLocalOnly ? 'Not recorded' : formatRelativeTime(server.last_synced_at)}
                     </div>
                     <div className="mt-0.5 text-xs text-zinc-500">Timeout: {server.timeout_ms ?? 30000} ms</div>
                 </div>
@@ -501,8 +511,22 @@ export default function McpServersShow({
                 </Card>
             )}
 
+            {isLocalOnly && (
+                <Card
+                    title="Tools stay on the machine"
+                    description="This server is local only. The bridge starts it on assigned machines and passes its tools straight to the agent, named with this server's slug as prefix."
+                >
+                    <p className="px-5 pb-5 text-[13px] text-zinc-500">
+                        Nothing about its tools or calls is sent here, so there are no per-tool toggles and no activity
+                        log entries for it. To see and control its tools, untick <strong>Local only</strong> in
+                        Settings.
+                    </p>
+                </Card>
+            )}
+
             <Card
                 title={`Tools (${activeTools.length})`}
+                className={isLocalOnly ? 'hidden' : ''}
                 description={
                     isLocal
                         ? 'Toggle server-level default availability. Local tools run on your machine, so they cannot be tested from here.'

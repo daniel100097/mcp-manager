@@ -5,6 +5,13 @@ export function isLocalServer(server: { transport_mode?: string }): boolean {
     return server.transport_mode === 'local_stdio';
 }
 
+export function isLocalOnlyServer(server: {
+    transport_mode?: string;
+    local_config?: LocalServerConfig | null;
+}): boolean {
+    return isLocalServer(server) && (server.local_config?.local_only ?? false);
+}
+
 export function formatLocalCommand(config: LocalServerConfig | null | undefined): string {
     if (!config) return 'No command configured';
     return [config.command, ...config.args].join(' ');
@@ -99,6 +106,25 @@ export function LocalServerFields({
                     className="font-mono"
                 />
             </Field>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-canvas px-3.5 py-3 shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)] sm:col-span-2">
+                <input
+                    type="checkbox"
+                    name="local_only"
+                    defaultChecked={config?.local_only ?? false}
+                    className="mt-0.5 size-4 shrink-0 accent-ink"
+                />
+                <span>
+                    <span className="block text-[13px] font-medium text-zinc-900">
+                        Local only: keep tools and calls on the machine
+                    </span>
+                    <span className="mt-0.5 block text-xs text-zinc-500">
+                        The bridge passes this server's tools straight to the agent and sends nothing about them here:
+                        no tool definitions, no call arguments, no results. Per-tool toggles and the activity log are
+                        not available for it; assignments, agent filters, and the enable switch still apply.
+                    </span>
+                </span>
+            </label>
         </>
     );
 }

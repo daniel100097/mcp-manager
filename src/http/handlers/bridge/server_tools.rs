@@ -29,6 +29,7 @@ pub async fn update(mcp_server: McpServer, request: Request) -> laravel::Result<
 
     let runs_here = mcp_server.user_id == gateway.user_id
         && mcp_server.is_local()
+        && !mcp_server.is_local_only()
         && mcp_server.is_enabled
         && gateway.kill_switch_reason().is_none()
         && policy::check_server_assignment(&gateway.policy_input(), &mcp_server)

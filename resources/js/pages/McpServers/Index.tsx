@@ -1,6 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { Plug, Plus, RefreshCw, Users } from 'lucide-react';
-import { formatLocalCommand, isLocalServer } from '../../components/LocalServerFields';
+import { formatLocalCommand, isLocalOnlyServer, isLocalServer } from '../../components/LocalServerFields';
 import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
 import type { McpServer, SharedServerOffer } from '../../types';
@@ -80,7 +80,11 @@ export default function McpServersIndex({ servers, shared_servers }: Props) {
                                             {server.name}
                                         </Link>
                                         <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
-                                        {isLocalServer(server) && <Badge tone="blue">Local</Badge>}
+                                        {isLocalServer(server) && (
+                                            <Badge tone="blue">
+                                                {isLocalOnlyServer(server) ? 'Local only' : 'Local'}
+                                            </Badge>
+                                        )}
                                         {server.is_shared && <Badge tone="blue">Shared with all users</Badge>}
                                         {server.shared_from && (
                                             <Badge tone={server.shared_from.is_available ? 'blue' : 'red'}>
@@ -89,9 +93,11 @@ export default function McpServersIndex({ servers, shared_servers }: Props) {
                                                     : 'No longer shared'}
                                             </Badge>
                                         )}
-                                        <Badge tone={syncBadgeTone(server.sync_status)}>
-                                            {server.sync_status.replace('_', ' ')}
-                                        </Badge>
+                                        {!isLocalOnlyServer(server) && (
+                                            <Badge tone={syncBadgeTone(server.sync_status)}>
+                                                {server.sync_status.replace('_', ' ')}
+                                            </Badge>
+                                        )}
                                         {server.detected_protocol_version && (
                                             <Badge tone="neutral">MCP {server.detected_protocol_version}</Badge>
                                         )}
@@ -105,13 +111,19 @@ export default function McpServersIndex({ servers, shared_servers }: Props) {
                                                   ? (server.shared_from.endpoint_host ?? 'Shared server')
                                                   : server.endpoint_url}
                                         </span>
-                                        <span>
-                                            {server.enabled_tool_count ?? 0}/{server.tool_count ?? 0} tools enabled
-                                        </span>
+                                        {isLocalOnlyServer(server) ? (
+                                            <span>Tools and calls stay on the machine</span>
+                                        ) : (
+                                            <span>
+                                                {server.enabled_tool_count ?? 0}/{server.tool_count ?? 0} tools enabled
+                                            </span>
+                                        )}
                                         {!isLocalServer(server) && !server.shared_from && (
                                             <span>Auth: {server.auth_mode.replace('_', ' ')}</span>
                                         )}
-                                        <span>Synced {formatRelativeTime(server.last_synced_at)}</span>
+                                        {!isLocalOnlyServer(server) && (
+                                            <span>Synced {formatRelativeTime(server.last_synced_at)}</span>
+                                        )}
                                     </div>
 
                                     {server.last_sync_error && (

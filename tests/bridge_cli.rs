@@ -160,6 +160,92 @@ async fn bridge_runs_assigned_local_servers_under_remote_policy_and_audit(app: A
     Ok(())
 }
 
+#[laravel::test]
+async fn bridge_passes_local_only_tools_through_without_telling_the_remote(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let machine = Machine::factory().for_(Machine::user, &user).create().await?;
+    let generated = generate_machine_token();
+    create!(MachineToken {
+        user_id: user.id,
+        machine_id: machine.id,
+        name: "Bridge",
+        token_prefix: generated.prefix,
+        token_hash: generated.hash,
+    })
+    .await?;
+
+    let mut vault = assign_local_server(&user, &machine, "vault", ECHO_SERVER).await?;
+    update!(vault {
+        local_config: Some(LocalServerConfig {
+            command: ECHO_SERVER.to_owned(),
+            secret_env: Some("ECHO_GREETING".to_owned()),
+            local_only: true,
+            ..Default::default()
+        }),
+    })
+    .await?;
+    // A supervised server with the same tool proves both kinds live side by side under distinct names.
+    assign_local_server(&user, &machine, "echo", ECHO_SERVER).await?;
+
+    let url = serve(&app).await;
+    let options = Options::parse(
+        ["--url", &url, "--token", &generated.plaintext].map(String::from),
+        |_| None,
+    )
+    .expect("valid options");
+    let bridge = Bridge::new(Arc::new(Remote::connect(&options).await.expect("gateway reachable")));
+
+    let tools = bridge.tools().await.expect("tools listed");
+    let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, ["echo__echo", "vault__echo"]);
+
+    let result = bridge
+        .call(CallToolRequestParams::new("vault__echo"))
+        .await
+        .expect("tool called");
+    assert_eq!(text_of(&result), "hello from the vault");
+
+    // Give a report that should never be sent the time it would need to arrive.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let vault = McpServer::find_or_fail(vault.id).await?;
+    assert_eq!(vault.sync_status, "pending");
+    assert_eq!(vault.last_synced_at, None);
+    assert_eq!(
+        McpTool::query()
+            .filter(McpTool::mcp_server_id.eq(vault.id))
+            .count()
+            .await?,
+        0
+    );
+    assert!(
+        ActivityLog::first_where(ActivityLog::tool_name.eq("vault__echo"))
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        ActivityLog::query()
+            .filter(ActivityLog::mcp_method.eq("tools/call"))
+            .count()
+            .await?,
+        0
+    );
+
+    // The server-level switch is still the remote's: once disabled, the bridge stops offering its tools.
+    let mut vault = vault;
+    update!(vault { is_enabled: false }).await?;
+    let names: Vec<String> = bridge
+        .tools()
+        .await
+        .expect("tools listed")
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert_eq!(names, ["echo__echo"]);
+
+    Ok(())
+}
+
 #[test]
 fn bridge_options_prefer_flags_over_environment_and_accept_the_mcp_endpoint_url() {
     let env = |name: &str| match name {

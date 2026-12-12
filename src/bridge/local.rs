@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
@@ -11,6 +11,7 @@ use thiserror::Error;
 use tokio::process::Command;
 
 use super::Remote;
+use crate::models::generate_exposed_name;
 
 // First launches through `npx` or `uvx` download the package before the server can answer...
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
@@ -28,6 +29,17 @@ pub struct LocalServerLaunch {
     pub env: BTreeMap<String, String>,
     pub cwd: Option<String>,
     pub timeout_ms: u64,
+    /// The remote must learn neither this server's tools nor its calls.
+    #[serde(default)]
+    pub local_only: bool,
+}
+
+/// A tool of a local-only server, under the name the agent calls it by.
+pub struct PrivateTool {
+    pub server_id: u64,
+    pub upstream_name: String,
+    pub timeout: Duration,
+    pub tool: Tool,
 }
 
 #[derive(Debug, Error)]
@@ -43,6 +55,7 @@ pub enum LocalCallError {
 struct RunningServer {
     launch: LocalServerLaunch,
     service: RunningService<RoleClient, ()>,
+    tools: Vec<Tool>,
 }
 
 /// The child MCP servers this bridge runs, keyed by their remote server id.
@@ -50,13 +63,28 @@ struct RunningServer {
 pub struct LocalServers {
     running: Mutex<HashMap<u64, Arc<RunningServer>>>,
     syncing: tokio::sync::Mutex<()>,
+    last_synced: Mutex<Option<Instant>>,
 }
 
 impl LocalServers {
     /// Starts, restarts and stops child servers until they match what the remote assigns to this machine.
     pub async fn sync(&self, remote: &Remote) {
         let _one_sync_at_a_time = self.syncing.lock().await;
+        self.reconcile(remote).await;
+    }
 
+    /// Syncs unless that happened within `max_age`. Calls to local-only tools use this instead of asking
+    /// the remote about each call, so pausing or unassigning a server still stops them shortly after.
+    pub async fn sync_if_older_than(&self, max_age: Duration, remote: &Remote) {
+        let _one_sync_at_a_time = self.syncing.lock().await;
+
+        let last_synced = *self.last_synced.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last_synced.is_none_or(|at| at.elapsed() > max_age) {
+            self.reconcile(remote).await;
+        }
+    }
+
+    async fn reconcile(&self, remote: &Remote) {
         let launches = match remote.local_servers().await {
             Ok(launches) => launches,
             Err(err) => {
@@ -64,6 +92,7 @@ impl LocalServers {
                 return;
             }
         };
+        *self.last_synced.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
 
         // Dropping a running server cancels its session, which closes the pipes and kills the child...
         self.running().retain(|id, server| {
@@ -80,26 +109,32 @@ impl LocalServers {
 
             match start(&launch).await {
                 Ok((service, tools)) => {
-                    let protocol_version = service
-                        .peer_info()
-                        .map(|info| info.protocol_version.as_str().to_owned());
-                    if let Err(err) = remote
-                        .report_tools(launch.id, &tools, protocol_version.as_deref())
-                        .await
-                    {
-                        eprintln!("mcp-manager bridge: could not report tools of `{}`: {err}", launch.slug);
+                    if !launch.local_only {
+                        let protocol_version = service
+                            .peer_info()
+                            .map(|info| info.protocol_version.as_str().to_owned());
+                        if let Err(err) = remote
+                            .report_tools(launch.id, &tools, protocol_version.as_deref())
+                            .await
+                        {
+                            eprintln!("mcp-manager bridge: could not report tools of `{}`: {err}", launch.slug);
+                        }
                     }
                     eprintln!(
-                        "mcp-manager bridge: started `{}` with {} tool(s)",
+                        "mcp-manager bridge: started `{}` with {} tool(s){}",
                         launch.slug,
-                        tools.len()
+                        tools.len(),
+                        if launch.local_only { ", kept local" } else { "" }
                     );
                     self.running()
-                        .insert(launch.id, Arc::new(RunningServer { launch, service }));
+                        .insert(launch.id, Arc::new(RunningServer { launch, service, tools }));
                 }
                 Err(error) => {
                     eprintln!("mcp-manager bridge: `{}` did not start: {error}", launch.slug);
-                    if let Err(err) = remote.report_start_failure(launch.id, &error).await {
+                    // A local-only server reports nothing, not even why it failed to start...
+                    if !launch.local_only
+                        && let Err(err) = remote.report_start_failure(launch.id, &error).await
+                    {
                         eprintln!(
                             "mcp-manager bridge: could not report the failure of `{}`: {err}",
                             launch.slug
@@ -108,6 +143,38 @@ impl LocalServers {
                 }
             }
         }
+    }
+
+    /// The tools of running local-only servers, named `<server slug>__<tool>` like every gateway tool and
+    /// kept clear of `taken` names.
+    pub fn private_tools(&self, taken: &mut HashSet<String>) -> Vec<PrivateTool> {
+        let mut servers: Vec<Arc<RunningServer>> = self
+            .running()
+            .values()
+            .filter(|server| server.launch.local_only && !server.service.is_closed())
+            .cloned()
+            .collect();
+        servers.sort_by(|a, b| a.launch.slug.cmp(&b.launch.slug));
+
+        let mut private = Vec::new();
+        for server in servers {
+            for tool in &server.tools {
+                let name = generate_exposed_name(&server.launch.slug, &tool.name, taken);
+                taken.insert(name.clone());
+
+                let upstream_name = tool.name.to_string();
+                let mut tool = tool.clone();
+                tool.name = name.into();
+                private.push(PrivateTool {
+                    server_id: server.launch.id,
+                    upstream_name,
+                    timeout: Duration::from_millis(server.launch.timeout_ms),
+                    tool,
+                });
+            }
+        }
+
+        private
     }
 
     pub fn is_running(&self, server_id: u64) -> bool {

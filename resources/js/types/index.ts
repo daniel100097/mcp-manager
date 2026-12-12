@@ -125,6 +125,7 @@ export interface LocalServerConfig {
     env?: Record<string, string>;
     cwd?: string | null;
     secret_env?: string | null;
+    local_only?: boolean;
 }
 
 /** What a user may know about the shared server behind one of their linked servers. */

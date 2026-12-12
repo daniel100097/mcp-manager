@@ -18,6 +18,7 @@ struct LocalServerLaunch {
     env: BTreeMap<String, String>,
     cwd: Option<String>,
     timeout_ms: i32,
+    local_only: bool,
 }
 
 pub async fn index(request: Request) -> laravel::Result<Response> {
@@ -62,5 +63,6 @@ async fn launch_config(server: McpServer) -> laravel::Result<Option<LocalServerL
         env,
         cwd: config.cwd,
         timeout_ms: server.timeout_ms,
+        local_only: config.local_only,
     }))
 }

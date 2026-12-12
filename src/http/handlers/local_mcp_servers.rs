@@ -8,8 +8,8 @@ use laravel::validation::{Sometimes, invalid};
 
 use crate::models::{
     AUTH_MODE_NONE, AuthInjectionConfig, CREDENTIAL_KIND_STATIC_SECRET, Credential, LocalServerConfig, McpServer,
-    McpServerPolicy, NEW_TOOLS_ENABLE_ALL, SYNC_STATUS_PENDING, TRANSPORT_LOCAL_STDIO, User, is_valid_new_tools_mode,
-    normalize_server_slug,
+    McpServerPolicy, McpTool, NEW_TOOLS_ENABLE_ALL, SYNC_STATUS_PENDING, TRANSPORT_LOCAL_STDIO, User,
+    is_valid_new_tools_mode, normalize_server_slug,
 };
 
 const MAX_ARGS: usize = 64;
@@ -40,6 +40,9 @@ pub struct StoreLocalMcpServerInput {
     #[serde(default)]
     #[validate(max_length(128))]
     pub secret_env: Option<String>,
+    // A browser leaves an unticked checkbox out of the form, so a missing value means "report as usual"...
+    #[serde(default)]
+    pub local_only: bool,
     #[serde(default)]
     pub default_new_tools_mode: Option<String>,
     #[serde(default)]
@@ -62,6 +65,8 @@ pub struct UpdateLocalMcpServerInput {
     pub credential_id: Sometimes<Option<u64>>,
     #[validate(max_length(128))]
     pub secret_env: Sometimes<Option<String>>,
+    #[serde(default)]
+    pub local_only: bool,
     #[serde(default)]
     pub default_new_tools_mode: Option<String>,
     #[serde(default)]
@@ -90,7 +95,7 @@ pub async fn store(
         Err(message) => invalid!(slug => message),
     };
 
-    let (local_config, credential_id) = build_local_config(
+    let (mut local_config, credential_id) = build_local_config(
         user.id,
         &input.command,
         input.args_text.as_deref(),
@@ -100,6 +105,7 @@ pub async fn store(
         input.credential_id,
     )
     .await?;
+    local_config.local_only = input.local_only;
 
     let created = create!(McpServer {
         user_id: user.id,
@@ -171,7 +177,7 @@ pub async fn update(
         Sometimes::Missing => mcp_server.credential_id,
     };
 
-    let (local_config, credential_id) = build_local_config(
+    let (mut local_config, credential_id) = build_local_config(
         user.id,
         &input.command,
         args_text.as_deref(),
@@ -181,18 +187,48 @@ pub async fn update(
         requested_credential,
     )
     .await?;
+    local_config.local_only = input.local_only;
 
-    update!(mcp_server {
-        name: &input.name,
-        credential_id: credential_id,
-        local_config: Some(local_config),
-        default_new_tools_mode: &new_tools_mode,
-        timeout_ms: timeout_ms,
+    let becomes_local_only = input.local_only && !current.local_only;
+
+    db::transaction(async |_tx| {
+        update!(mcp_server {
+            name: &input.name,
+            credential_id: credential_id,
+            local_config: Some(local_config),
+            default_new_tools_mode: &new_tools_mode,
+            timeout_ms: timeout_ms,
+        })
+        .await?;
+
+        if becomes_local_only {
+            forget_reported_tools(&mut mcp_server).await?;
+        }
+
+        Ok(())
     })
     .await?;
 
-    inertia::flash("toast", "Local MCP server updated. Restart the bridge to apply it.")?;
+    inertia::flash("toast", "Local MCP server updated.")?;
     Ok(Redirect::back())
+}
+
+/// A server that turns local-only must not leave the tool definitions it reported earlier behind.
+async fn forget_reported_tools(mcp_server: &mut McpServer) -> laravel::Result<()> {
+    McpTool::query()
+        .filter(McpTool::mcp_server_id.eq(mcp_server.id))
+        .delete()
+        .await?;
+
+    update!(mcp_server {
+        sync_status: SYNC_STATUS_PENDING,
+        detected_protocol_version: None::<String>,
+        last_synced_at: None::<laravel::time::Timestamp>,
+        last_sync_error: None::<String>,
+    })
+    .await?;
+
+    Ok(())
 }
 
 fn validate_timeout(timeout_ms: i32) -> laravel::Result<()> {
@@ -254,6 +290,7 @@ async fn build_local_config(
         env,
         cwd,
         secret_env: secret_env.map(ToOwned::to_owned),
+        local_only: false,
     };
 
     Ok((config, credential_id))

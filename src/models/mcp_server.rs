@@ -76,6 +76,9 @@ pub struct LocalServerConfig {
     /// Environment variable that receives the attached credential's secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_env: Option<String>,
+    /// The bridge passes this server's tools straight to the agent and reports neither tools nor calls.
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[model]
@@ -125,6 +128,11 @@ pub struct McpServer {
 impl McpServer {
     pub fn is_local(&self) -> bool {
         self.transport_mode == TRANSPORT_LOCAL_STDIO
+    }
+
+    /// Whether the server's tools and calls stay on the machine, unknown to this application.
+    pub fn is_local_only(&self) -> bool {
+        self.is_local() && self.local_config.as_ref().is_some_and(|config| config.local_only)
     }
 
     pub fn is_linked(&self) -> bool {

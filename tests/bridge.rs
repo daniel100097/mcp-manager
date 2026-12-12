@@ -430,3 +430,76 @@ async fn local_tools_cannot_be_run_from_the_web_tool_tester(app: Application) ->
 
     Ok(())
 }
+
+#[laravel::test]
+async fn local_only_servers_keep_their_tools_unknown_to_the_remote(app: Application) -> laravel::Result<()> {
+    let device = device().await?;
+    let server = local_server(&device, "notes").await?;
+
+    app.put(format!("/bridge/servers/{}/tools", server.id))
+        .header("authorization", &device.authorization)
+        .json(reported_tools())
+        .await
+        .assert_ok();
+    assert_eq!(
+        McpTool::query()
+            .filter(McpTool::mcp_server_id.eq(server.id))
+            .count()
+            .await?,
+        2
+    );
+
+    // Ticking "local only" later must also drop what was reported before.
+    app.patch(format!("/local-mcp-servers/{}", server.id))
+        .acting_as(&device.user)
+        .form([
+            ("name", "Local Notes"),
+            ("command", "notes-mcp"),
+            ("args_text", "--stdio"),
+            ("local_only", "on"),
+        ])
+        .await
+        .assert_redirect();
+
+    let private = McpServer::find_or_fail(server.id).await?;
+    assert!(private.is_local_only());
+    assert_eq!(private.detected_protocol_version, None);
+    assert_eq!(
+        McpTool::query()
+            .filter(McpTool::mcp_server_id.eq(server.id))
+            .count()
+            .await?,
+        0
+    );
+
+    app.get("/bridge/servers")
+        .header("authorization", &device.authorization)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "servers": [{ "id": server.id, "command": "notes-mcp", "local_only": true }] }));
+
+    app.put(format!("/bridge/servers/{}/tools", server.id))
+        .header("authorization", &device.authorization)
+        .json(reported_tools())
+        .await
+        .assert_not_found();
+    app.put(format!("/bridge/servers/{}/tools", server.id))
+        .header("authorization", &device.authorization)
+        .json(json!({ "error": "spawn notes-mcp: No such file or directory" }))
+        .await
+        .assert_not_found();
+
+    // Unticking the box makes the server report again.
+    app.patch(format!("/local-mcp-servers/{}", server.id))
+        .acting_as(&device.user)
+        .form([
+            ("name", "Local Notes"),
+            ("command", "notes-mcp"),
+            ("args_text", "--stdio"),
+        ])
+        .await
+        .assert_redirect();
+    assert!(!McpServer::find_or_fail(server.id).await?.is_local_only());
+
+    Ok(())
+}
