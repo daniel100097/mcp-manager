@@ -96,6 +96,11 @@ pub struct McpServer {
     #[serde(skip)]
     pub oauth_client_secret: Option<Encrypted<String>>,
     pub local_config: Option<LocalServerConfig>,
+    /// Offered to every other user of this instance, who use it through a linked server of their own.
+    #[default]
+    pub is_shared: bool,
+    /// Set on a linked server: the shared server of another user whose endpoint and credentials serve it.
+    pub linked_server_id: Option<u64>,
     #[default]
     pub is_enabled: bool,
     #[default]
@@ -120,6 +125,15 @@ pub struct McpServer {
 impl McpServer {
     pub fn is_local(&self) -> bool {
         self.transport_mode == TRANSPORT_LOCAL_STDIO
+    }
+
+    pub fn is_linked(&self) -> bool {
+        self.linked_server_id.is_some()
+    }
+
+    /// Whether other users may currently reach this server through their linked servers.
+    pub fn is_offered_to_others(&self) -> bool {
+        self.is_shared && self.is_enabled && !self.is_linked() && !self.is_local()
     }
 }
 

@@ -71,7 +71,8 @@ fn map_execution_error(err: ToolExecutionError) -> Response {
         ToolExecutionError::ToolRemovedUpstream
         | ToolExecutionError::ServerDisabled
         | ToolExecutionError::CustomToolDisabled
-        | ToolExecutionError::LocalServer => (StatusCode::CONFLICT, err.to_string()),
+        | ToolExecutionError::LocalServer
+        | ToolExecutionError::NoLongerShared(_) => (StatusCode::CONFLICT, err.to_string()),
         ToolExecutionError::ServerNotFound => (StatusCode::NOT_FOUND, err.to_string()),
         ToolExecutionError::Upstream(up) if up.is_auth_required() => (StatusCode::UNAUTHORIZED, err.to_string()),
         ToolExecutionError::Upstream(_) => (StatusCode::BAD_GATEWAY, err.to_string()),

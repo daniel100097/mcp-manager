@@ -382,9 +382,13 @@ impl ServerHandler for GatewayServerHandler {
 
                         Ok(CallToolResult::error(vec![ContentBlock::text(reason)]).into())
                     }
-                    ResolvedToolCall::Upstream { server, tool } => {
+                    ResolvedToolCall::Upstream {
+                        server,
+                        tool,
+                        connection,
+                    } => {
                         let upstream_result = upstream_mcp::session_pool()
-                            .call_tool(&server, &tool.upstream_name, raw_args)
+                            .call_tool(&connection, &tool.upstream_name, raw_args)
                             .await;
                         let duration_ms = started.elapsed().as_millis() as u64;
 

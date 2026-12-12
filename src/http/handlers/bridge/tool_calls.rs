@@ -61,7 +61,7 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
     }
 
     let (server, tool) = match policy::authorize_tool_call(&gateway.policy_input(), &call.tool).await? {
-        Ok(ResolvedToolCall::Upstream { server, tool }) if server.is_local() => (server, tool),
+        Ok(ResolvedToolCall::Upstream { server, tool, .. }) if server.is_local() => (server, tool),
         Ok(_) => {
             return Ok(unprocessable(format!(
                 "`{}` does not run locally; call it through the MCP gateway.",

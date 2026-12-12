@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -35,8 +35,15 @@ pub struct EffectiveTool {
 
 #[derive(Debug, Clone)]
 pub enum ResolvedToolCall {
-    Upstream { server: Box<McpServer>, tool: Box<McpTool> },
-    Custom { tool: Box<CustomTool> },
+    Upstream {
+        server: Box<McpServer>,
+        tool: Box<McpTool>,
+        /// The server to connect to: `server` itself, or the shared server it links to.
+        connection: Box<McpServer>,
+    },
+    Custom {
+        tool: Box<CustomTool>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +53,7 @@ pub enum PolicyDenial {
     NotAssigned(String),
     AgentFiltered(String),
     ToolDisabled(String),
+    NoLongerShared(String),
 }
 
 impl PolicyDenial {
@@ -60,6 +68,9 @@ impl PolicyDenial {
                 format!("Agent `{agent}` is not permitted to use this tool.")
             }
             Self::ToolDisabled(name) => format!("Tool `{name}` is disabled by policy."),
+            Self::NoLongerShared(slug) => {
+                format!("`{slug}` is a shared MCP server whose owner no longer offers it or this tool.")
+            }
         }
     }
 }
@@ -103,8 +114,16 @@ pub async fn resolve_effective_tools(input: &PolicyInput) -> laravel::Result<Vec
         .get()
         .await?;
 
+    let offered_sources = offered_shared_sources(&servers).await?;
+
     let mut active_servers: HashMap<u64, (&McpServer, &'static str)> = HashMap::new();
     for server in &servers {
+        if let Some(source_id) = server.linked_server_id
+            && !offered_sources.contains(&source_id)
+        {
+            continue;
+        }
+
         let resolved_scope = resolve_scope(
             project_server_assignments.get(&server.id).copied(),
             machine_server_assignments.get(&server.id).copied(),
@@ -330,10 +349,65 @@ pub async fn authorize_tool_call(
         return Ok(Err(PolicyDenial::ToolDisabled(tool.exposed_name)));
     }
 
+    let connection = match connection_server(&server, &tool.upstream_name).await? {
+        Ok(connection) => connection,
+        Err(denial) => return Ok(Err(denial)),
+    };
+
     Ok(Ok(ResolvedToolCall::Upstream {
         server: Box::new(server),
         tool: Box::new(tool),
+        connection: Box::new(connection),
     }))
+}
+
+/// The server whose endpoint and credentials serve calls to `server`: itself, or the shared server it
+/// links to. A linked server only works while its owner still offers the server and the tool.
+pub async fn connection_server(
+    server: &McpServer,
+    upstream_tool: &str,
+) -> laravel::Result<Result<McpServer, PolicyDenial>> {
+    let Some(source_id) = server.linked_server_id else {
+        return Ok(Ok(server.clone()));
+    };
+
+    let source = McpServer::find(source_id)
+        .await?
+        .filter(McpServer::is_offered_to_others);
+    let Some(source) = source else {
+        return Ok(Err(PolicyDenial::NoLongerShared(server.slug.clone())));
+    };
+
+    let tool_is_offered = McpTool::query()
+        .filter(
+            McpTool::mcp_server_id.eq(source.id)
+                & McpTool::upstream_name.eq(upstream_tool)
+                & McpTool::is_enabled.eq(true)
+                & McpTool::is_removed_upstream.eq(false),
+        )
+        .exists()
+        .await?;
+    if !tool_is_offered {
+        return Ok(Err(PolicyDenial::NoLongerShared(server.slug.clone())));
+    }
+
+    Ok(Ok(source))
+}
+
+/// Ids of the shared servers that `servers` link to and whose owners still offer them.
+async fn offered_shared_sources(servers: &[McpServer]) -> laravel::Result<HashSet<u64>> {
+    let source_ids: Vec<u64> = servers.iter().filter_map(|server| server.linked_server_id).collect();
+    if source_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let sources = McpServer::query().filter(McpServer::id.is_in(source_ids)).get().await?;
+
+    Ok(sources
+        .into_iter()
+        .filter(McpServer::is_offered_to_others)
+        .map(|source| source.id)
+        .collect())
 }
 
 /// Local servers the bridge on this machine should run for the current project and agent.

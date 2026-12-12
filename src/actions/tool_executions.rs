@@ -11,6 +11,7 @@ use crate::models::{
 };
 use crate::services::audit::{self, NewActivityLog};
 use crate::services::js_runtime::{self, JsToolError};
+use crate::services::policy;
 use crate::services::upstream_mcp::{self, UpstreamMcpError};
 
 #[derive(Debug, Error)]
@@ -35,6 +36,8 @@ pub enum ToolExecutionError {
     ServerNotFound,
     #[error("This tool runs on your machine through `mcp-manager bridge` and cannot be run from the web UI")]
     LocalServer,
+    #[error("{0}")]
+    NoLongerShared(String),
 }
 
 #[derive(Debug, Serialize)]
@@ -154,10 +157,15 @@ pub async fn execute_upstream_tool(
         return Ok(Err(ToolExecutionError::LocalServer));
     }
 
+    let connection = match policy::connection_server(&server, &tool.upstream_name).await? {
+        Ok(connection) => connection,
+        Err(denial) => return Ok(Err(ToolExecutionError::NoLongerShared(denial.message()))),
+    };
+
     let req_summary = Some(Value::Object(args.clone()));
     let started = Instant::now();
     let call_result = upstream_mcp::session_pool()
-        .call_tool(&server, &tool.upstream_name, Some(args))
+        .call_tool(&connection, &tool.upstream_name, Some(args))
         .await;
     let duration_ms = started.elapsed().as_millis() as u64;
 

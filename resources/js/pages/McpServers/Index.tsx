@@ -1,12 +1,13 @@
 import { Head, Link, router } from '@inertiajs/react';
-import { Plug, Plus, RefreshCw } from 'lucide-react';
+import { Plug, Plus, RefreshCw, Users } from 'lucide-react';
 import { formatLocalCommand, isLocalServer } from '../../components/LocalServerFields';
 import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import type { McpServer } from '../../types';
+import type { McpServer, SharedServerOffer } from '../../types';
 
 interface Props {
     servers: McpServer[];
+    shared_servers: SharedServerOffer[];
 }
 
 function syncBadgeTone(status: string): 'green' | 'amber' | 'red' | 'neutral' {
@@ -16,7 +17,11 @@ function syncBadgeTone(status: string): 'green' | 'amber' | 'red' | 'neutral' {
     return 'neutral';
 }
 
-export default function McpServersIndex({ servers }: Props) {
+export default function McpServersIndex({ servers, shared_servers }: Props) {
+    const addSharedServer = (offer: SharedServerOffer) => {
+        router.post(`/mcp-servers/${offer.id}/links`);
+    };
+
     const toggleServer = (server: McpServer, next: boolean) => {
         router.patch(`/mcp-servers/${server.id}`, { is_enabled: next }, { preserveScroll: true });
     };
@@ -76,6 +81,14 @@ export default function McpServersIndex({ servers }: Props) {
                                         </Link>
                                         <span className="font-mono text-xs text-zinc-400">{server.slug}</span>
                                         {isLocalServer(server) && <Badge tone="blue">Local</Badge>}
+                                        {server.is_shared && <Badge tone="blue">Shared with all users</Badge>}
+                                        {server.shared_from && (
+                                            <Badge tone={server.shared_from.is_available ? 'blue' : 'red'}>
+                                                {server.shared_from.is_available
+                                                    ? `Shared by ${server.shared_from.owner_name ?? 'another user'}`
+                                                    : 'No longer shared'}
+                                            </Badge>
+                                        )}
                                         <Badge tone={syncBadgeTone(server.sync_status)}>
                                             {server.sync_status.replace('_', ' ')}
                                         </Badge>
@@ -88,12 +101,14 @@ export default function McpServersIndex({ servers }: Props) {
                                         <span className="truncate font-mono">
                                             {isLocalServer(server)
                                                 ? formatLocalCommand(server.local_config)
-                                                : server.endpoint_url}
+                                                : server.shared_from
+                                                  ? (server.shared_from.endpoint_host ?? 'Shared server')
+                                                  : server.endpoint_url}
                                         </span>
                                         <span>
                                             {server.enabled_tool_count ?? 0}/{server.tool_count ?? 0} tools enabled
                                         </span>
-                                        {!isLocalServer(server) && (
+                                        {!isLocalServer(server) && !server.shared_from && (
                                             <span>Auth: {server.auth_mode.replace('_', ' ')}</span>
                                         )}
                                         <span>Synced {formatRelativeTime(server.last_synced_at)}</span>
@@ -122,6 +137,45 @@ export default function McpServersIndex({ servers }: Props) {
                     </div>
                 )}
             </Card>
+
+            {shared_servers.length > 0 && (
+                <Card
+                    title={`Shared with you (${shared_servers.length})`}
+                    description="Servers other users offer. Add one to assign it to your machines and projects. Calls run with the owner's credentials, which you never see."
+                >
+                    <div className="divide-y divide-black/[0.06]">
+                        {shared_servers.map((offer) => (
+                            <div
+                                key={offer.id}
+                                className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5"
+                            >
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="flex size-7 items-center justify-center rounded-lg bg-canvas text-zinc-600 shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
+                                            <Users className="size-3.5" />
+                                        </span>
+                                        <span className="font-medium text-zinc-950">{offer.name}</span>
+                                        <Badge tone="neutral">Shared by {offer.owner_name ?? 'another user'}</Badge>
+                                    </div>
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
+                                        {offer.endpoint_host && (
+                                            <span className="truncate font-mono">{offer.endpoint_host}</span>
+                                        )}
+                                        <span>
+                                            {offer.tool_count} {offer.tool_count === 1 ? 'tool' : 'tools'}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <Button size="sm" onClick={() => addSharedServer(offer)}>
+                                    <Plus className="size-3.5" />
+                                    Add to my servers
+                                </Button>
+                            </div>
+                        ))}
+                    </div>
+                </Card>
+            )}
         </AppLayout>
     );
 }

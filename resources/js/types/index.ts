@@ -127,6 +127,22 @@ export interface LocalServerConfig {
     secret_env?: string | null;
 }
 
+/** What a user may know about the shared server behind one of their linked servers. */
+export interface SharedSource {
+    owner_name: string | null;
+    endpoint_host: string | null;
+    is_available: boolean;
+}
+
+/** A server another user offers that the current user has not added yet. */
+export interface SharedServerOffer {
+    id: number;
+    name: string;
+    owner_name: string | null;
+    endpoint_host: string | null;
+    tool_count: number;
+}
+
 export interface McpServer {
     id: number;
     user_id?: number;
@@ -135,6 +151,9 @@ export interface McpServer {
     endpoint_url: string;
     transport_mode?: string;
     local_config?: LocalServerConfig | null;
+    is_shared?: boolean;
+    linked_server_id?: number | null;
+    shared_from?: SharedSource | null;
     detected_protocol_version: string | null;
     auth_mode: string;
     credential_id?: number | null;

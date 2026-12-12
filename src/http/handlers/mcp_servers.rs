@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use http::{HeaderName, HeaderValue};
 use laravel::crypt::Encrypted;
@@ -114,9 +114,16 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         }
     }
 
+    let shared_sources = shared_sources_of(&servers).await?;
+    let linked_source_ids: HashSet<u64> = servers.iter().filter_map(|server| server.linked_server_id).collect();
+    let shared_servers = servers_shared_by_others(user.id, &linked_source_ids).await?;
+
     let items: Vec<serde_json::Value> = servers
         .into_iter()
         .map(|server| {
+            let shared_from = server
+                .linked_server_id
+                .map(|source_id| shared_sources.get(&source_id).cloned().unwrap_or_default());
             json!({
                 "id": server.id,
                 "name": server.name,
@@ -124,6 +131,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "endpoint_url": server.endpoint_url,
                 "transport_mode": server.transport_mode,
                 "local_config": server.local_config,
+                "is_shared": server.is_shared,
+                "shared_from": shared_from,
                 "detected_protocol_version": server.detected_protocol_version,
                 "auth_mode": server.auth_mode,
                 "is_enabled": server.is_enabled,
@@ -140,6 +149,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         "McpServers/Index",
         props! {
             "servers" => items,
+            shared_servers,
         },
     ))
 }
@@ -334,6 +344,20 @@ pub async fn show(Authenticated(user): Authenticated<User>, mcp_server: McpServe
     let app_has_public_https = ssrf::public_https_base_url(&laravel::config().app.url).is_some();
     let has_oauth_client_secret = mcp_server.oauth_client_secret.is_some();
 
+    let shared_from = match mcp_server.linked_server_id {
+        Some(source_id) => Some(
+            shared_sources_of(std::slice::from_ref(&mcp_server))
+                .await?
+                .remove(&source_id)
+                .unwrap_or_default(),
+        ),
+        None => None,
+    };
+    let linked_user_count = McpServer::query()
+        .filter(McpServer::linked_server_id.eq(mcp_server.id))
+        .count()
+        .await?;
+
     Ok(inertia::render(
         "McpServers/Show",
         props! {
@@ -343,6 +367,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, mcp_server: McpServe
             "attached_credential" => attached_credential,
             app_has_public_https,
             has_oauth_client_secret,
+            shared_from,
+            linked_user_count,
         },
     ))
 }
@@ -354,8 +380,8 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     user.authorize(McpServerPolicy::update, &mcp_server).await?;
 
-    if mcp_server.is_local() {
-        return update_local_enabled(mcp_server, input.is_enabled).await;
+    if mcp_server.is_local() || mcp_server.is_linked() {
+        return update_enabled_only(mcp_server, input.is_enabled).await;
     }
 
     let allow_private = laravel::config()
@@ -566,8 +592,9 @@ pub async fn update(
     Ok(Redirect::back())
 }
 
-/// Local servers share this route only for the kill switch; their launch settings have their own handler.
-async fn update_local_enabled(mut mcp_server: McpServer, is_enabled: Option<bool>) -> laravel::Result<Redirect> {
+/// Local and linked servers use this route only as a kill switch: local launch settings have their own
+/// handler, and a linked server's connection belongs to the user who shares it.
+async fn update_enabled_only(mut mcp_server: McpServer, is_enabled: Option<bool>) -> laravel::Result<Redirect> {
     if let Some(is_enabled) = is_enabled {
         update!(mcp_server { is_enabled: is_enabled }).await?;
         inertia::flash("toast", "MCP server updated.")?;
@@ -607,6 +634,96 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mcp_server: McpSe
     upstream_mcp::session_pool().evict_server(server_id).await;
     inertia::flash("toast", "MCP server deleted.")?;
     Ok(Redirect::to("/mcp-servers"))
+}
+
+/// What a user may know about the shared server behind one of their linked servers.
+#[derive(Clone, Default, serde::Serialize)]
+struct SharedSource {
+    owner_name: Option<String>,
+    endpoint_host: Option<String>,
+    is_available: bool,
+}
+
+/// Describes the shared servers that `servers` link to, keyed by the shared server's id.
+async fn shared_sources_of(servers: &[McpServer]) -> laravel::Result<HashMap<u64, SharedSource>> {
+    let source_ids: Vec<u64> = servers.iter().filter_map(|server| server.linked_server_id).collect();
+    if source_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let sources = McpServer::query().filter(McpServer::id.is_in(source_ids)).get().await?;
+    let owner_names = user_names(sources.iter().map(|source| source.user_id).collect()).await?;
+
+    Ok(sources
+        .into_iter()
+        .map(|source| {
+            let description = SharedSource {
+                owner_name: owner_names.get(&source.user_id).cloned(),
+                endpoint_host: endpoint_host(&source.endpoint_url),
+                is_available: source.is_offered_to_others(),
+            };
+            (source.id, description)
+        })
+        .collect())
+}
+
+/// Servers other users offer that this user has not added yet.
+async fn servers_shared_by_others(
+    user_id: u64,
+    already_linked: &HashSet<u64>,
+) -> laravel::Result<Vec<serde_json::Value>> {
+    let offered: Vec<McpServer> = McpServer::query()
+        .filter(McpServer::is_shared.eq(true) & McpServer::is_enabled.eq(true) & McpServer::user_id.ne(user_id))
+        .order_by(McpServer::name.asc())
+        .order_by(McpServer::id.asc())
+        .get()
+        .await?
+        .into_iter()
+        .filter(|server| server.is_offered_to_others() && !already_linked.contains(&server.id))
+        .collect();
+    if offered.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let owner_names = user_names(offered.iter().map(|server| server.user_id).collect()).await?;
+    let offered_ids: Vec<u64> = offered.iter().map(|server| server.id).collect();
+    let mut tool_counts: HashMap<u64, usize> = HashMap::new();
+    let offered_tools = McpTool::query()
+        .filter(
+            McpTool::mcp_server_id.is_in(offered_ids)
+                & McpTool::is_enabled.eq(true)
+                & McpTool::is_removed_upstream.eq(false),
+        )
+        .get()
+        .await?;
+    for tool in offered_tools {
+        *tool_counts.entry(tool.mcp_server_id).or_insert(0) += 1;
+    }
+
+    Ok(offered
+        .into_iter()
+        .map(|server| {
+            json!({
+                "id": server.id,
+                "name": server.name,
+                "owner_name": owner_names.get(&server.user_id),
+                "endpoint_host": endpoint_host(&server.endpoint_url),
+                "tool_count": tool_counts.get(&server.id).copied().unwrap_or(0),
+            })
+        })
+        .collect())
+}
+
+async fn user_names(user_ids: Vec<u64>) -> laravel::Result<HashMap<u64, String>> {
+    let users = User::query().filter(User::id.is_in(user_ids)).get().await?;
+    Ok(users.into_iter().map(|user| (user.id, user.name)).collect())
+}
+
+/// Only the host is shown to other users, because a URL's path or query may carry the owner's secrets.
+fn endpoint_host(endpoint_url: &str) -> Option<String> {
+    url::Url::parse(endpoint_url)
+        .ok()
+        .and_then(|url| url.host_str().map(ToOwned::to_owned))
 }
 
 async fn load_static_credentials(user_id: u64) -> laravel::Result<Vec<serde_json::Value>> {

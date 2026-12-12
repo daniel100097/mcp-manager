@@ -5,12 +5,14 @@ use laravel::model::{create, update};
 use rmcp::model::Tool;
 
 use crate::models::{
-    McpServer, McpTool, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY, SYNC_STATUS_AUTH_REQUIRED,
-    SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING, generate_exposed_name,
+    AuthInjectionConfig, McpServer, McpTool, NEW_TOOLS_DISABLE_ALL, NEW_TOOLS_READ_ONLY_HINT_ONLY,
+    SYNC_STATUS_AUTH_REQUIRED, SYNC_STATUS_ERROR, SYNC_STATUS_OK, SYNC_STATUS_PENDING, User, generate_exposed_name,
 };
 use crate::services::upstream_mcp;
 
 const LOCAL_SYNC_HINT: &str = "Local servers sync when `mcp-manager bridge` starts on an assigned machine.";
+const NO_LONGER_SHARED: &str = "The owner no longer shares this MCP server.";
+const MAX_SLUG_LEN: usize = 24;
 
 pub struct SyncOutcome {
     pub status: &'static str,
@@ -33,6 +35,10 @@ pub async fn sync_tools(mcp_server_id: u64) -> laravel::Result<SyncOutcome> {
             tool_count: 0,
             error: Some(LOCAL_SYNC_HINT.to_owned()),
         });
+    }
+
+    if server.is_linked() {
+        return mirror_shared_tools(server).await;
     }
 
     let listed = match upstream_mcp::session_pool().list_tools(&server).await {
@@ -59,11 +65,14 @@ pub async fn sync_tools(mcp_server_id: u64) -> laravel::Result<SyncOutcome> {
     };
 
     match save_listed_tools(server, listed.tools, listed.protocol_version).await {
-        Ok(tool_count) => Ok(SyncOutcome {
-            status: SYNC_STATUS_OK,
-            tool_count,
-            error: None,
-        }),
+        Ok(tool_count) => {
+            sync_linked_servers(mcp_server_id).await?;
+            Ok(SyncOutcome {
+                status: SYNC_STATUS_OK,
+                tool_count,
+                error: None,
+            })
+        }
         Err(err) => {
             let message = format!("Failed to save synced tools: {err}");
             let _ = record_sync_error(mcp_server_id, &message).await;
@@ -86,6 +95,98 @@ pub async fn record_sync_error(mcp_server_id: u64, message: &str) -> laravel::Re
     }
 
     Ok(())
+}
+
+/// Adds another user's shared server to `user`'s account as a linked server holding a copy of its tools.
+pub async fn link_shared_server(user: &User, source: &McpServer) -> laravel::Result<McpServer> {
+    let mut slug = source.slug.clone();
+    let mut suffix = 2u32;
+
+    let linked = loop {
+        let created = create!(McpServer {
+            user_id: user.id,
+            name: &source.name,
+            slug: &slug,
+            endpoint_url: "",
+            auth_injection_config: AuthInjectionConfig::default(),
+            linked_server_id: Some(source.id),
+            sync_status: SYNC_STATUS_PENDING,
+            timeout_ms: source.timeout_ms,
+        })
+        .await;
+
+        match created {
+            Ok(linked) => break linked,
+            // The user already has a server with this slug, so the linked one gets a numbered slug...
+            Err(err) if db::is_unique_violation(&err) && suffix <= 50 => {
+                let ending = format!("_{suffix}");
+                let base: String = source.slug.chars().take(MAX_SLUG_LEN - ending.len()).collect();
+                slug = format!("{}{ending}", base.trim_end_matches('_'));
+                suffix += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+
+    mirror_shared_tools(linked.clone()).await?;
+
+    Ok(linked)
+}
+
+/// Refreshes the linked servers of other users after their shared source changed.
+pub async fn sync_linked_servers(source_id: u64) -> laravel::Result<()> {
+    let linked_servers = McpServer::query()
+        .filter(McpServer::linked_server_id.eq(source_id))
+        .get()
+        .await?;
+
+    for linked in linked_servers {
+        mirror_shared_tools(linked).await?;
+    }
+
+    Ok(())
+}
+
+/// Copies the tools a shared server currently offers into one linked server.
+async fn mirror_shared_tools(mut linked: McpServer) -> laravel::Result<SyncOutcome> {
+    let source = match linked.linked_server_id {
+        Some(source_id) => McpServer::find(source_id).await?,
+        None => None,
+    };
+    let Some(source) = source.filter(McpServer::is_offered_to_others) else {
+        update!(linked {
+            sync_status: SYNC_STATUS_ERROR,
+            last_sync_error: Some(NO_LONGER_SHARED),
+        })
+        .await?;
+
+        return Ok(SyncOutcome {
+            status: SYNC_STATUS_ERROR,
+            tool_count: 0,
+            error: Some(NO_LONGER_SHARED.to_owned()),
+        });
+    };
+
+    let offered = McpTool::query()
+        .filter(
+            McpTool::mcp_server_id.eq(source.id)
+                & McpTool::is_enabled.eq(true)
+                & McpTool::is_removed_upstream.eq(false),
+        )
+        .get()
+        .await?;
+    let tools: Vec<Tool> = offered
+        .into_iter()
+        .filter_map(|tool| serde_json::from_value(tool.raw_definition).ok())
+        .collect();
+
+    let tool_count = save_listed_tools(linked, tools, source.detected_protocol_version).await?;
+
+    Ok(SyncOutcome {
+        status: SYNC_STATUS_OK,
+        tool_count,
+        error: None,
+    })
 }
 
 /// Reconciles `mcp_tools` with the tools a server currently reports, keeping user toggles and overrides.

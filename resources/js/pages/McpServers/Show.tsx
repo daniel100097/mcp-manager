@@ -18,7 +18,7 @@ import {
     formatRelativeTime,
 } from '../../components/ui';
 import AppLayout from '../../layouts/AppLayout';
-import type { Credential, McpServer, McpTool } from '../../types';
+import type { Credential, McpServer, McpTool, SharedSource } from '../../types';
 
 interface AttachedCredentialSummary {
     id: number;
@@ -36,6 +36,8 @@ interface Props {
     attached_credential: AttachedCredentialSummary | null;
     app_has_public_https: boolean;
     has_oauth_client_secret?: boolean;
+    shared_from: SharedSource | null;
+    linked_user_count: number;
 }
 
 function formatSyncStatus(status: string): { label: string; tone: 'green' | 'red' | 'amber' } {
@@ -68,7 +70,14 @@ function formatAuthMode(mode: string): string {
     }
 }
 
-export default function McpServersShow({ server, tools, credentials, attached_credential }: Props) {
+export default function McpServersShow({
+    server,
+    tools,
+    credentials,
+    attached_credential,
+    shared_from,
+    linked_user_count,
+}: Props) {
     const [showConfig, setShowConfig] = useState(false);
     const [authMode, setAuthMode] = useState(server.auth_mode);
     const [toolSearch, setToolSearch] = useState('');
@@ -87,7 +96,17 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
         router.post(`/mcp-servers/${server.id}/sync`, {}, { preserveScroll: true });
     };
 
+    const toggleSharing = (next: boolean) => {
+        if (next) {
+            router.post(`/mcp-servers/${server.id}/share`, {}, { preserveScroll: true });
+        } else {
+            router.delete(`/mcp-servers/${server.id}/share`, { preserveScroll: true });
+        }
+    };
+
     const isLocal = isLocalServer(server);
+    const isLinked = shared_from !== null;
+    const sharedByLabel = `Shared by ${shared_from?.owner_name ?? 'another user'}`;
     const activeTools = tools.filter((t) => !t.is_removed_upstream);
     const removedTools = tools.filter((t) => t.is_removed_upstream);
     const needsStaticCredential = ['bearer_token', 'custom_header', 'query_param'].includes(authMode);
@@ -112,10 +131,18 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 backHref="/mcp-servers"
                 backLabel="MCP Servers"
                 title={server.name}
-                subtitle={isLocal ? formatLocalCommand(server.local_config) : server.endpoint_url}
+                subtitle={
+                    isLocal
+                        ? formatLocalCommand(server.local_config)
+                        : isLinked
+                          ? (shared_from?.endpoint_host ?? undefined)
+                          : server.endpoint_url
+                }
                 badges={
                     <>
                         {isLocal && <Badge tone="blue">Local</Badge>}
+                        {isLinked && <Badge tone="blue">{sharedByLabel}</Badge>}
+                        {server.is_shared && <Badge tone="blue">Shared with all users</Badge>}
                         {!server.is_enabled && <Badge tone="red">Disabled</Badge>}
                         <Badge tone={syncInfo.tone}>{syncInfo.label}</Badge>
                         {server.detected_protocol_version && (
@@ -139,13 +166,15 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                         {!isLocal && (
                             <Button onClick={syncNow}>
                                 <RefreshCw className="size-3.5" />
-                                Sync tools
+                                {isLinked ? 'Refresh tools' : 'Sync tools'}
                             </Button>
                         )}
-                        <Button onClick={() => setShowConfig((v) => !v)}>
-                            <Settings2 className="size-3.5" />
-                            {showConfig ? 'Hide settings' : 'Settings'}
-                        </Button>
+                        {!isLinked && (
+                            <Button onClick={() => setShowConfig((v) => !v)}>
+                                <Settings2 className="size-3.5" />
+                                {showConfig ? 'Hide settings' : 'Settings'}
+                            </Button>
+                        )}
                         <div className="flex items-center gap-2 rounded-[10px] bg-white px-3 py-1.5 shadow-[0_0_0_1px_rgb(0_0_0/0.08)]">
                             <span className="text-xs font-medium text-zinc-700">Enabled</span>
                             <ToggleSwitch
@@ -158,7 +187,17 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 }
             />
 
-            {server.last_sync_error && (
+            {isLinked && !shared_from?.is_available && (
+                <div
+                    role="alert"
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-[13px] text-amber-950"
+                >
+                    <span className="font-medium">No longer shared.</span> The owner stopped sharing or disabled this
+                    server, so its tools are unavailable until they share it again.
+                </div>
+            )}
+
+            {server.last_sync_error && !isLinked && (
                 <div
                     role="alert"
                     className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-danger"
@@ -169,15 +208,28 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div className="rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
-                    <div className="text-xs text-zinc-500">{isLocal ? 'Runs on' : 'Authentication'}</div>
+                    <div className="text-xs text-zinc-500">
+                        {isLocal ? 'Runs on' : isLinked ? 'Connection' : 'Authentication'}
+                    </div>
                     <div className="mt-1 flex items-center gap-2 text-sm font-medium text-zinc-950">
-                        <span>{isLocal ? 'Assigned machines, via bridge' : formatAuthMode(server.auth_mode)}</span>
+                        <span>
+                            {isLocal
+                                ? 'Assigned machines, via bridge'
+                                : isLinked
+                                  ? sharedByLabel
+                                  : formatAuthMode(server.auth_mode)}
+                        </span>
                         {attached_credential?.oauth_status && (
                             <Badge tone={attached_credential.oauth_status === 'connected' ? 'green' : 'amber'}>
                                 {attached_credential.oauth_status}
                             </Badge>
                         )}
                     </div>
+                    {isLinked && (
+                        <div className="mt-0.5 text-xs text-zinc-500">
+                            Calls use the owner's credentials. You cannot view or change them.
+                        </div>
+                    )}
                     {attached_credential && (
                         <div className="mt-0.5 text-xs text-zinc-500">
                             {isLocal && server.local_config?.secret_env
@@ -207,6 +259,25 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                     <div className="mt-0.5 text-xs text-zinc-500">Timeout: {server.timeout_ms ?? 30000} ms</div>
                 </div>
             </div>
+
+            {!isLocal && !isLinked && (
+                <div className="flex items-center justify-between gap-4 rounded-xl bg-white px-5 py-4 shadow-[0_0_0_1px_rgb(0_0_0/0.06),0_1px_2px_rgb(0_0_0/0.04)]">
+                    <div className="min-w-0">
+                        <div className="text-sm font-medium text-zinc-950">Share with all users</div>
+                        <p className="mt-0.5 text-[13px] text-zinc-500">
+                            Other users can add this server and call the tools you have enabled. Their calls use your
+                            credentials, which they cannot view; only you can edit or delete the server.
+                            {server.is_shared &&
+                                ` Added by ${linked_user_count} ${linked_user_count === 1 ? 'user' : 'users'}.`}
+                        </p>
+                    </div>
+                    <ToggleSwitch
+                        checked={server.is_shared ?? false}
+                        onChange={toggleSharing}
+                        label={`Share ${server.name} with all users`}
+                    />
+                </div>
+            )}
 
             {showConfig && isLocal && (
                 <Card
@@ -264,7 +335,7 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 </Card>
             )}
 
-            {showConfig && !isLocal && (
+            {showConfig && !isLocal && !isLinked && (
                 <Card title="Server settings">
                     <Form
                         action={`/mcp-servers/${server.id}`}
@@ -435,7 +506,9 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
                 description={
                     isLocal
                         ? 'Toggle server-level default availability. Local tools run on your machine, so they cannot be tested from here.'
-                        : 'Toggle server-level default availability or test any tool interactively.'
+                        : server.is_shared
+                          ? 'Toggle server-level default availability or test any tool interactively. Tools you disable here are not offered to other users.'
+                          : 'Toggle server-level default availability or test any tool interactively.'
                 }
                 action={
                     tools.length > 4 ? (
@@ -542,16 +615,22 @@ export default function McpServersShow({ server, tools, credentials, attached_cr
             </Card>
 
             <DangerZone
-                description={`Deleting "${server.name}" removes all ${tools.length} synced tools and unassigns it from every machine and project.`}
-                buttonLabel="Delete server"
+                description={
+                    isLinked
+                        ? `Removing "${server.name}" from your servers unassigns it from your machines and projects. The owner's server is not affected.`
+                        : `Deleting "${server.name}" removes all ${tools.length} synced tools and unassigns it from every machine and project.${
+                              server.is_shared ? ' It also disappears for every user who added it.' : ''
+                          }`
+                }
+                buttonLabel={isLinked ? 'Remove server' : 'Delete server'}
                 onAction={() => setConfirmDelete(true)}
             />
 
             <ConfirmDialog
                 open={confirmDelete}
-                title={`Delete "${server.name}"?`}
+                title={`${isLinked ? 'Remove' : 'Delete'} "${server.name}"?`}
                 description="All synced tools, per-tool overrides, and machine/project assignments for this MCP server will be permanently deleted."
-                confirmLabel="Delete server"
+                confirmLabel={isLinked ? 'Remove server' : 'Delete server'}
                 onConfirm={() => {
                     router.delete(`/mcp-servers/${server.id}`, {
                         onFinish: () => setConfirmDelete(false),
