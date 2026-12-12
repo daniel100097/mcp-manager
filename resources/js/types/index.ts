@@ -162,3 +162,83 @@ export interface ToolExecutionResult {
     structured_content: unknown | null;
     console_output: string | null;
 }
+
+export interface McpAssignment {
+    id: number;
+    user_id: number;
+    mcp_server_id: number | null;
+    custom_tool_id: number | null;
+    machine_id: number | null;
+    project_id: number | null;
+    is_enabled: boolean;
+    agent_filter_mode: 'all' | 'allow_only' | 'deny_only' | string;
+    agent_filter_list: string[];
+}
+
+export interface ToolOverride {
+    id: number;
+    machine_id: number | null;
+    project_id: number | null;
+    mcp_tool_id: number;
+    is_enabled: boolean;
+}
+
+export interface EffectiveTool {
+    target_kind: 'mcp_server' | 'custom_tool' | string;
+    mcp_tool_id: number;
+    mcp_server_id: number;
+    server_name: string;
+    server_slug: string;
+    upstream_name: string;
+    exposed_name: string;
+    description: string | null;
+    input_schema: Record<string, unknown>;
+    source_scope: 'machine' | 'project' | string;
+}
+
+export interface ActivityLog {
+    id: number;
+    user_id: number;
+    source: 'mcp_gateway' | 'web_playground' | 'staged_upload' | string;
+    machine_id: number | null;
+    machine_name: string | null;
+    machine_token_id: number | null;
+    project_id: number | null;
+    project_key: string | null;
+    agent_slug: string | null;
+    agent_raw: string | null;
+    mcp_method: string;
+    target_kind: string | null;
+    mcp_server_id: number | null;
+    server_slug: string | null;
+    custom_tool_id: number | null;
+    tool_name: string | null;
+    status: 'ok' | 'denied' | 'error' | 'timeout' | 'auth_error' | string;
+    request_summary: Record<string, unknown> | null;
+    response_summary: Record<string, unknown> | null;
+    console_output: string | null;
+    duration_ms: number;
+    client_ip: string | null;
+    created_at: string;
+}
+
+export interface ActivityFlowTarget {
+    key: string;
+    label: string;
+    server_slug: string | null;
+    count: number;
+}
+
+export interface ActivityFlowBranch {
+    key: string;
+    label: string;
+    filter_value: string | null;
+    count: number;
+    targets: ActivityFlowTarget[];
+}
+
+export interface ActivityFlowData {
+    total_actions: number;
+    pivot: 'agent' | 'machine' | 'project' | string;
+    branches: ActivityFlowBranch[];
+}

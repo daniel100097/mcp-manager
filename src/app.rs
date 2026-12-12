@@ -1,10 +1,12 @@
 use laravel::foundation::ApplicationBuilder;
+use laravel::prelude::*;
 use laravel::{Application, inertia, model};
 
 use crate::config::services::{OidcConfig, PlatformConfig};
 use crate::http::middleware::HandleInertiaRequests;
 use crate::models::User;
 use crate::routes;
+use crate::services::audit;
 use crate::social::OidcSso;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
@@ -43,6 +45,18 @@ pub fn configure() -> ApplicationBuilder {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
+        })
+        .with_ticks(|ticks, _| {
+            ticks
+                .every(30.seconds(), audit::flush_last_seen_tick)
+                .name("flush-last-seen")
+                .when(|host| host.is_server())
+                .run_on_shutdown();
+
+            ticks
+                .every(24.hours(), audit::prune_activity_logs_tick)
+                .name("prune-activity-logs")
+                .when(|host| host.is_server());
         })
 }
 

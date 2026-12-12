@@ -3,6 +3,7 @@ import { KeyRound, PlugZap, Trash2 } from 'lucide-react';
 import AppLayout from '../../layouts/AppLayout';
 import { CreatedTokenBanner } from '../../components/CreatedTokenBanner';
 import { KNOWN_AGENTS } from '../../components/ConnectSnippets';
+import ScopePolicyPanel from '../../components/ScopePolicyPanel';
 import {
     Badge,
     Button,
@@ -12,15 +13,40 @@ import {
     ToggleSwitch,
     formatRelativeTime,
 } from '../../components/ui';
-import type { Machine, MachineToken, Project } from '../../types';
+import type {
+    EffectiveTool,
+    Machine,
+    MachineToken,
+    McpAssignment,
+    McpServer,
+    McpTool,
+    Project,
+    ToolOverride,
+} from '../../types';
 
 interface Props {
     machine: Machine;
     tokens: MachineToken[];
     projects: Project[];
+    assignments: McpAssignment[];
+    mcp_servers: McpServer[];
+    mcp_tools: McpTool[];
+    tool_overrides: ToolOverride[];
+    effective_tools: EffectiveTool[];
+    preview_agent: string;
 }
 
-export default function MachinesShow({ machine, tokens, projects }: Props) {
+export default function MachinesShow({
+    machine,
+    tokens,
+    projects,
+    assignments,
+    mcp_servers,
+    mcp_tools,
+    tool_overrides,
+    effective_tools,
+    preview_agent,
+}: Props) {
     const mcpUrl =
         typeof window !== 'undefined' ? `${window.location.origin}/mcp` : 'http://localhost:8000/mcp';
 
@@ -313,6 +339,24 @@ export default function MachinesShow({ machine, tokens, projects }: Props) {
                     </div>
                 )}
             </Card>
+
+            <ScopePolicyPanel
+                scopeKind="machine"
+                scopeId={machine.id}
+                assignments={assignments}
+                mcpServers={mcp_servers}
+                mcpTools={mcp_tools}
+                toolOverrides={tool_overrides}
+                effectiveTools={effective_tools}
+                previewAgent={preview_agent}
+                onPreviewAgentChange={(nextAgent) =>
+                    router.get(
+                        `/machines/${machine.id}`,
+                        { agent: nextAgent },
+                        { preserveScroll: true, preserveState: true, replace: true },
+                    )
+                }
+            />
         </AppLayout>
     );
 }

@@ -59,7 +59,6 @@ export default function AppLayout({
             href: '/activity',
             label: 'Activity',
             icon: <Activity className="size-4" />,
-            disabled: true,
         },
     ];
 

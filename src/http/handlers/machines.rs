@@ -3,7 +3,16 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::Sometimes;
 
-use crate::models::{Machine, MachinePolicy, MachineToken, Project, User, slugify_machine};
+use crate::models::{
+    Machine, MachinePolicy, MachineToken, McpAssignment, McpServer, McpTool, Project, ToolOverride, User,
+    normalize_agent_slug, slugify_machine,
+};
+use crate::services::policy::{self, PolicyInput};
+
+#[laravel::query]
+pub struct MachineShowQuery {
+    pub agent: Option<String>,
+}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -63,7 +72,11 @@ pub async fn store(
     Ok(redirect!(show, &machine))
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, machine: Machine) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    machine: Machine,
+    Query(query): Query<MachineShowQuery>,
+) -> laravel::Result<Page> {
     user.authorize(MachinePolicy::view, &machine).await?;
 
     let tokens = MachineToken::query()
@@ -81,12 +94,55 @@ pub async fn show(Authenticated(user): Authenticated<User>, machine: Machine) ->
         .get()
         .await?;
 
+    let assignments = McpAssignment::query()
+        .filter(McpAssignment::user_id.eq(user.id) & McpAssignment::machine_id.eq(machine.id))
+        .order_by(McpAssignment::id.asc())
+        .get()
+        .await?;
+
+    let mcp_servers = McpServer::query()
+        .filter(McpServer::user_id.eq(user.id))
+        .order_by(McpServer::name.asc())
+        .get()
+        .await?;
+
+    let mcp_tools = McpTool::query()
+        .filter(McpTool::user_id.eq(user.id) & McpTool::is_removed_upstream.eq(false))
+        .order_by(McpTool::exposed_name.asc())
+        .get()
+        .await?;
+
+    let tool_overrides = ToolOverride::query()
+        .filter(ToolOverride::user_id.eq(user.id) & ToolOverride::machine_id.eq(machine.id))
+        .get()
+        .await?;
+
+    let preview_agent = query
+        .agent
+        .as_deref()
+        .and_then(normalize_agent_slug)
+        .unwrap_or_else(|| "claude-code".to_owned());
+
+    let effective_tools = policy::resolve_effective_tools(&PolicyInput {
+        user_id: user.id,
+        machine_id: machine.id,
+        project_id: None,
+        agent_slug: preview_agent.clone(),
+    })
+    .await?;
+
     Ok(inertia::render(
         "Machines/Show",
         props! {
             machine,
             tokens,
             projects,
+            assignments,
+            mcp_servers,
+            mcp_tools,
+            tool_overrides,
+            effective_tools,
+            preview_agent,
         },
     ))
 }

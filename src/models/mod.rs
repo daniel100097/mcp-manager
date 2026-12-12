@@ -1,9 +1,21 @@
+pub mod activity_log;
+pub mod assignment;
 pub mod credential;
 pub mod machine;
 pub mod mcp_server;
 pub mod project;
 pub mod user;
 
+pub use activity_log::{
+    ACTIVITY_SOURCE_MCP_GATEWAY, ACTIVITY_SOURCE_STAGED_UPLOAD, ACTIVITY_SOURCE_WEB_PLAYGROUND,
+    ACTIVITY_STATUS_AUTH_ERROR, ACTIVITY_STATUS_DENIED, ACTIVITY_STATUS_ERROR, ACTIVITY_STATUS_OK,
+    ACTIVITY_STATUS_TIMEOUT, ActivityLog, ActivityLogPolicy, TARGET_KIND_CUSTOM_TOOL, TARGET_KIND_GATEWAY,
+    TARGET_KIND_MCP_SERVER, redact_and_summarize_json, truncate_console_output,
+};
+pub use assignment::{
+    AGENT_FILTER_ALL, AGENT_FILTER_ALLOW_ONLY, AGENT_FILTER_DENY_ONLY, AgentSlugList, McpAssignment,
+    McpAssignmentPolicy, ToolOverride, ToolOverridePolicy, is_valid_agent_filter_mode, normalize_agent_filter_list,
+};
 pub use credential::{
     CREDENTIAL_KIND_OAUTH2, CREDENTIAL_KIND_STATIC_SECRET, Credential, CredentialFactory, CredentialPayload,
     CredentialPolicy, HostAllowlist, OAUTH_STATUS_CONNECTED, OAUTH_STATUS_DISCONNECTED, OAUTH_STATUS_ERROR,

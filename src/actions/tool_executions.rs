@@ -2,10 +2,14 @@ use std::time::Instant;
 
 use rmcp::model::JsonObject;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::models::{McpServer, McpTool};
+use crate::models::{
+    ACTIVITY_SOURCE_WEB_PLAYGROUND, ACTIVITY_STATUS_AUTH_ERROR, ACTIVITY_STATUS_ERROR, ACTIVITY_STATUS_OK,
+    ACTIVITY_STATUS_TIMEOUT, McpServer, McpTool, TARGET_KIND_MCP_SERVER,
+};
+use crate::services::audit::{self, NewActivityLog};
 use crate::services::upstream_mcp::{self, UpstreamMcpError};
 
 #[derive(Debug, Error)]
@@ -139,6 +143,7 @@ pub async fn execute_upstream_tool(
         return Ok(Err(ToolExecutionError::ServerDisabled));
     }
 
+    let req_summary = Some(Value::Object(args.clone()));
     let started = Instant::now();
     let call_result = upstream_mcp::session_pool()
         .call_tool(&server, &tool.upstream_name, Some(args))
@@ -147,17 +152,81 @@ pub async fn execute_upstream_tool(
 
     match call_result {
         Ok(result) => {
+            let is_error = result.is_error.unwrap_or(false);
             let content = serde_json::to_value(&result.content)?;
+            let bytes = serde_json::to_vec(&content).map(|b| b.len()).unwrap_or(0);
+
+            let _ = audit::record_activity(NewActivityLog {
+                user_id: tool.user_id,
+                source: ACTIVITY_SOURCE_WEB_PLAYGROUND,
+                machine_id: None,
+                machine_name: None,
+                machine_token_id: None,
+                project_id: None,
+                project_key: None,
+                agent_slug: Some("web-playground".to_owned()),
+                agent_raw: None,
+                mcp_method: "tools/call",
+                target_kind: Some(TARGET_KIND_MCP_SERVER),
+                mcp_server_id: Some(server.id),
+                server_slug: Some(server.slug.clone()),
+                custom_tool_id: None,
+                tool_name: Some(tool.exposed_name.clone()),
+                status: if is_error {
+                    ACTIVITY_STATUS_ERROR
+                } else {
+                    ACTIVITY_STATUS_OK
+                },
+                request_summary: req_summary,
+                response_summary: Some(json!({ "is_error": is_error, "bytes": bytes })),
+                console_output: None,
+                duration_ms,
+                client_ip: None,
+            })
+            .await;
+
             Ok(Ok(ToolExecutionOutput {
                 tool_name: tool.exposed_name.clone(),
                 server_slug: Some(server.slug),
-                is_error: result.is_error.unwrap_or(false),
+                is_error,
                 duration_ms,
                 content,
                 structured_content: result.structured_content,
                 console_output: None,
             }))
         }
-        Err(err) => Ok(Err(ToolExecutionError::Upstream(err))),
+        Err(err) => {
+            let status = match &err {
+                UpstreamMcpError::Timeout(_) => ACTIVITY_STATUS_TIMEOUT,
+                UpstreamMcpError::AuthRequired(_) => ACTIVITY_STATUS_AUTH_ERROR,
+                _ => ACTIVITY_STATUS_ERROR,
+            };
+            let _ = audit::record_activity(NewActivityLog {
+                user_id: tool.user_id,
+                source: ACTIVITY_SOURCE_WEB_PLAYGROUND,
+                machine_id: None,
+                machine_name: None,
+                machine_token_id: None,
+                project_id: None,
+                project_key: None,
+                agent_slug: Some("web-playground".to_owned()),
+                agent_raw: None,
+                mcp_method: "tools/call",
+                target_kind: Some(TARGET_KIND_MCP_SERVER),
+                mcp_server_id: Some(server.id),
+                server_slug: Some(server.slug.clone()),
+                custom_tool_id: None,
+                tool_name: Some(tool.exposed_name.clone()),
+                status,
+                request_summary: req_summary,
+                response_summary: Some(json!({ "error": err.to_string() })),
+                console_output: None,
+                duration_ms,
+                client_ip: None,
+            })
+            .await;
+
+            Ok(Err(ToolExecutionError::Upstream(err)))
+        }
     }
 }

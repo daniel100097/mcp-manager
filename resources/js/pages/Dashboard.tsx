@@ -1,15 +1,32 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { FolderKanban, Laptop, Pause, Play, Plug, Plus } from 'lucide-react';
-import AppLayout from '../layouts/AppLayout';
+import { useMemo } from 'react';
+import ActivityFlowChart from '../components/ActivityFlowChart';
 import { Badge, Button, Card, ToggleSwitch, formatRelativeTime } from '../components/ui';
-import type { Machine, McpServer, Project } from '../types';
+import AppLayout from '../layouts/AppLayout';
+import type { ActivityFlowData, ActivityLog, Machine, McpServer, Project } from '../types';
 
 interface Props {
     first_name: string;
     gateway_paused: boolean;
+    window: '24h' | '7d' | string;
+    pivot: 'agent' | 'machine' | 'project' | string;
+    flow: ActivityFlowData;
+    recent_activity: ActivityLog[];
     machines: Machine[];
     projects: Project[];
     mcp_servers: McpServer[];
+}
+
+interface CollapsedActivityItem {
+    key: string;
+    lead: ActivityLog;
+    count: number;
+}
+
+interface ActivityDayGroup {
+    dayLabel: string;
+    items: CollapsedActivityItem[];
 }
 
 function greetingPrefix() {
@@ -19,13 +36,89 @@ function greetingPrefix() {
     return 'Good evening';
 }
 
+function formatDayHeading(iso: string): string {
+    const date = new Date(iso);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const diffDays = Math.round((startOfToday - startOfDate) / 86_400_000);
+    if (diffDays === 0) return 'Today';
+    if (diffDays === 1) return 'Yesterday';
+    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatTime(iso: string): string {
+    return new Date(iso).toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+    });
+}
+
+function formatAgent(slug: string | null): string {
+    switch (slug) {
+        case 'claude-code':
+            return 'Claude Code';
+        case 'codex':
+            return 'Codex';
+        case 'cursor':
+            return 'Cursor';
+        case 'opencode':
+            return 'OpenCode';
+        case 'antigravity':
+            return 'Antigravity';
+        case 't3-code':
+            return 'T3 Code';
+        case 'web-playground':
+            return 'Web Tester';
+        default:
+            return slug ?? 'Unknown';
+    }
+}
+
+function groupActivityByLocalDay(logs: ActivityLog[]): ActivityDayGroup[] {
+    const groups: ActivityDayGroup[] = [];
+    for (const log of logs) {
+        const dayLabel = formatDayHeading(log.created_at);
+        let group = groups.find((g) => g.dayLabel === dayLabel);
+        if (!group) {
+            group = { dayLabel, items: [] };
+            groups.push(group);
+        }
+
+        const last = group.items[group.items.length - 1];
+        const canCollapse =
+            last &&
+            last.lead.status === 'ok' &&
+            log.status === 'ok' &&
+            last.lead.agent_slug === log.agent_slug &&
+            last.lead.tool_name === log.tool_name &&
+            last.lead.project_key === log.project_key;
+
+        if (canCollapse) {
+            last.count += 1;
+        } else {
+            group.items.push({ key: String(log.id), lead: log, count: 1 });
+        }
+    }
+    return groups;
+}
+
 export default function Dashboard({
     first_name,
     gateway_paused,
+    window: activeWindow,
+    pivot: activePivot,
+    flow,
+    recent_activity,
     machines,
     projects,
     mcp_servers,
 }: Props) {
+    const groupedActivity = useMemo(
+        () => groupActivityByLocalDay(recent_activity),
+        [recent_activity],
+    );
+
     const togglePause = () => {
         if (gateway_paused) {
             router.delete('/gateway/pause', { preserveScroll: true });
@@ -47,6 +140,14 @@ export default function Dashboard({
             `/mcp-servers/${server.id}`,
             { is_enabled: next },
             { preserveScroll: true },
+        );
+    };
+
+    const setFlowQuery = (nextWindow: string, nextPivot: string) => {
+        router.get(
+            '/',
+            { window: nextWindow, pivot: nextPivot },
+            { preserveScroll: true, preserveState: true, replace: true },
         );
     };
 
@@ -84,55 +185,153 @@ export default function Dashboard({
             <Card
                 title="Who did what"
                 action={
-                    <div className="flex items-center gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="inline-flex rounded-lg bg-[#f7f7f8] p-0.5 shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
-                            <span className="rounded-md bg-white px-2.5 py-1 font-medium text-zinc-950 shadow-xs">
-                                24 hours
-                            </span>
-                            <span className="px-2.5 py-1 text-zinc-400">7 days</span>
+                            {(
+                                [
+                                    ['24h', '24 hours'],
+                                    ['7d', '7 days'],
+                                ] as const
+                            ).map(([key, label]) => (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    onClick={() => setFlowQuery(key, activePivot)}
+                                    className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                                        activeWindow === key
+                                            ? 'bg-white text-zinc-950 shadow-xs'
+                                            : 'text-zinc-500 hover:text-zinc-900'
+                                    }`}
+                                >
+                                    {label}
+                                </button>
+                            ))}
                         </span>
                         <span className="inline-flex rounded-lg bg-[#f7f7f8] p-0.5 shadow-[inset_0_0_0_1px_rgb(0_0_0/0.06)]">
-                            <span className="rounded-md bg-white px-2.5 py-1 font-medium text-zinc-950 shadow-xs">
-                                By agent
-                            </span>
-                            <span className="px-2.5 py-1 text-zinc-400">By machine</span>
-                            <span className="px-2.5 py-1 text-zinc-400">By project</span>
+                            {(
+                                [
+                                    ['agent', 'By agent'],
+                                    ['machine', 'By machine'],
+                                    ['project', 'By project'],
+                                ] as const
+                            ).map(([key, label]) => (
+                                <button
+                                    key={key}
+                                    type="button"
+                                    onClick={() => setFlowQuery(activeWindow, key)}
+                                    className={`cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors ${
+                                        activePivot === key
+                                            ? 'bg-white text-zinc-950 shadow-xs'
+                                            : 'text-zinc-500 hover:text-zinc-900'
+                                    }`}
+                                >
+                                    {label}
+                                </button>
+                            ))}
                         </span>
                     </div>
                 }
             >
-                <div className="flex min-h-[210px] flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-                    <div className="flex items-center gap-3">
-                        <div className="rounded-xl bg-[#f7f7f8] px-4 py-3 text-left shadow-[0_0_0_1px_rgb(0_0_0/0.06)]">
-                            <div className="text-xl font-semibold text-zinc-950">0</div>
-                            <div className="text-xs text-zinc-400">actions</div>
-                        </div>
-                    </div>
-                    <p className="mt-2 max-w-md text-[13px] text-zinc-500">
-                        Connect a machine and attach MCP servers to see live agent-to-tool activity
-                        flows here.
-                    </p>
-                </div>
+                <ActivityFlowChart flow={flow} />
             </Card>
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
                 <Card
                     title="Recent activity"
                     action={
-                        <span className="text-[13px] font-medium text-zinc-400">
-                            Gateway audit log
-                        </span>
+                        <Link
+                            href="/activity"
+                            className="text-[13px] font-medium text-zinc-500 hover:text-zinc-950"
+                        >
+                            See all
+                        </Link>
                     }
                 >
-                    <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-                        <p className="text-[13.5px] font-medium text-zinc-900">
-                            No agent activity yet
-                        </p>
-                        <p className="mt-1 max-w-sm text-[13px] text-zinc-500">
-                            Every tool call made through the unified remote MCP endpoint will appear
-                            here grouped by day.
-                        </p>
-                    </div>
+                    {groupedActivity.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                            <p className="text-[13.5px] font-medium text-zinc-900">
+                                No agent activity yet
+                            </p>
+                            <p className="mt-1 max-w-sm text-[13px] text-zinc-500">
+                                Every tool call made through the unified remote MCP endpoint will
+                                appear here grouped by day.
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="flex flex-col gap-4 px-5 pb-5">
+                            {groupedActivity.map((group) => (
+                                <div key={group.dayLabel}>
+                                    <div className="mb-2 text-xs font-medium text-zinc-400">
+                                        {group.dayLabel}
+                                    </div>
+                                    <div className="divide-y divide-black/[0.05]">
+                                        {group.items.map(({ key, lead, count }) => {
+                                            const errorText =
+                                                lead.response_summary &&
+                                                typeof lead.response_summary.error === 'string'
+                                                    ? lead.response_summary.error
+                                                    : null;
+                                            return (
+                                                <Link
+                                                    key={key}
+                                                    href={`/activity/${lead.id}`}
+                                                    className="flex items-start gap-3 py-2.5 transition-colors hover:bg-zinc-50/70"
+                                                >
+                                                    <span className="w-16 shrink-0 pt-0.5 text-xs text-zinc-400 tabular-nums">
+                                                        {formatTime(lead.created_at)}
+                                                    </span>
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="text-[13.5px] text-zinc-800">
+                                                            <span className="font-medium text-zinc-950">
+                                                                {formatAgent(lead.agent_slug)}
+                                                            </span>{' '}
+                                                            called{' '}
+                                                            <span className="font-mono text-xs font-medium text-zinc-900">
+                                                                {lead.tool_name ?? lead.mcp_method}
+                                                            </span>
+                                                            {lead.project_key && (
+                                                                <>
+                                                                    {' '}
+                                                                    on{' '}
+                                                                    <span className="text-zinc-600">
+                                                                        {lead.project_key}
+                                                                    </span>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                        {errorText && (
+                                                            <div className="mt-0.5 line-clamp-2 text-xs text-zinc-500">
+                                                                {errorText}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                    <div className="shrink-0 text-right text-xs">
+                                                        {lead.status === 'denied' ? (
+                                                            <span className="font-medium text-red-600">
+                                                                Denied
+                                                            </span>
+                                                        ) : lead.status !== 'ok' ? (
+                                                            <span className="font-medium text-red-600">
+                                                                Failed
+                                                            </span>
+                                                        ) : count > 1 ? (
+                                                            <span className="text-zinc-400">
+                                                                {count} times
+                                                            </span>
+                                                        ) : (
+                                                            <span className="text-zinc-400 tabular-nums">
+                                                                {lead.duration_ms} ms
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </Link>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </Card>
 
                 <div className="flex flex-col gap-6">

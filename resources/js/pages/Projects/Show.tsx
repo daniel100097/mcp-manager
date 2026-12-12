@@ -3,16 +3,43 @@ import { Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import AppLayout from '../../layouts/AppLayout';
 import { ConnectSnippets, KNOWN_AGENTS } from '../../components/ConnectSnippets';
-import { Badge, Button, Card, FieldError, Input } from '../../components/ui';
-import type { Machine, Project } from '../../types';
+import ScopePolicyPanel from '../../components/ScopePolicyPanel';
+import { Badge, Button, Card, FieldError, Input, Select } from '../../components/ui';
+import type {
+    EffectiveTool,
+    Machine,
+    McpAssignment,
+    McpServer,
+    McpTool,
+    Project,
+    ToolOverride,
+} from '../../types';
 
 interface Props {
     project: Project;
     machines: Machine[];
+    assignments: McpAssignment[];
+    mcp_servers: McpServer[];
+    mcp_tools: McpTool[];
+    tool_overrides: ToolOverride[];
+    effective_tools: EffectiveTool[];
+    preview_agent: string;
+    preview_machine_id: number | null;
     mcp_url: string;
 }
 
-export default function ProjectsShow({ project, mcp_url }: Props) {
+export default function ProjectsShow({
+    project,
+    machines,
+    assignments,
+    mcp_servers,
+    mcp_tools,
+    tool_overrides,
+    effective_tools,
+    preview_agent,
+    preview_machine_id,
+    mcp_url,
+}: Props) {
     const [agent, setAgent] = useState<string>('claude-code');
 
     return (
@@ -128,6 +155,50 @@ export default function ProjectsShow({ project, mcp_url }: Props) {
                     />
                 </div>
             </Card>
+
+            {machines.length > 0 && (
+                <div className="flex items-center justify-end gap-2 text-xs text-zinc-500">
+                    <span>Preview machine:</span>
+                    <Select
+                        value={preview_machine_id ?? ''}
+                        onChange={(e) =>
+                            router.get(
+                                `/projects/${project.id}`,
+                                { machine_id: e.target.value, agent: preview_agent },
+                                { preserveScroll: true, preserveState: true, replace: true },
+                            )
+                        }
+                        className="w-48"
+                    >
+                        {machines.map((m) => (
+                            <option key={m.id} value={m.id}>
+                                {m.name}
+                            </option>
+                        ))}
+                    </Select>
+                </div>
+            )}
+
+            <ScopePolicyPanel
+                scopeKind="project"
+                scopeId={project.id}
+                assignments={assignments}
+                mcpServers={mcp_servers}
+                mcpTools={mcp_tools}
+                toolOverrides={tool_overrides}
+                effectiveTools={effective_tools}
+                previewAgent={preview_agent}
+                onPreviewAgentChange={(nextAgent) =>
+                    router.get(
+                        `/projects/${project.id}`,
+                        {
+                            machine_id: preview_machine_id ?? undefined,
+                            agent: nextAgent,
+                        },
+                        { preserveScroll: true, preserveState: true, replace: true },
+                    )
+                }
+            />
         </AppLayout>
     );
 }

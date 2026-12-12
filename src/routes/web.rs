@@ -3,8 +3,9 @@ use laravel::http::middleware::{Throttle, Timeout};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    auth, credentials, dashboard, gateway_pauses, machine_connections, machine_tokens, machines, mcp_server_oauth,
-    mcp_server_syncs, mcp_servers, mcp_tools, projects, settings, tool_executions,
+    activity_logs, auth, credentials, dashboard, gateway_pauses, machine_connections, machine_tokens, machines,
+    mcp_assignments, mcp_server_oauth, mcp_server_syncs, mcp_servers, mcp_tools, projects, settings, tool_executions,
+    tool_overrides,
 };
 
 pub fn routes(route: &mut Router) {
@@ -61,6 +62,16 @@ pub fn routes(route: &mut Router) {
         route.post("/mcp-servers/{mcp_server}/oauth/redirect", mcp_server_oauth::redirect);
 
         route.patch("/mcp-tools/{mcp_tool}", mcp_tools::update);
+
+        route.post("/assignments", mcp_assignments::store);
+        route.patch("/assignments/{mcp_assignment}", mcp_assignments::update);
+        route.delete("/assignments/{mcp_assignment}", mcp_assignments::destroy);
+
+        route.put("/tool-overrides", tool_overrides::upsert);
+        route.delete("/tool-overrides", tool_overrides::destroy);
+
+        route.get("/activity", activity_logs::index);
+        route.get("/activity/{activity_log}", activity_logs::show);
 
         route
             .post("/tool-executions", tool_executions::store)
