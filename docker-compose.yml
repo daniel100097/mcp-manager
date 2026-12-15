@@ -5,18 +5,25 @@ services:
             dockerfile: Dockerfile
         image: mcp-manager:local
         restart: unless-stopped
+        init: true
         ports:
             - '${SERVER_PORT:-8000}:8000'
         environment:
             APP_NAME: '${APP_NAME:-mcp-manager}'
-            APP_ENV: production
-            APP_DEBUG: 'false'
-            # Generate with: docker compose run --rm mcp-manager key:generate --show
+            # Generate with: docker run --rm mcp-manager:local key:generate
             APP_KEY: '${APP_KEY:?Set APP_KEY before starting mcp-manager}'
+            # Optional for the first start when the original Rust key differs or was rotated.
+            RUST_APP_KEY: '${RUST_APP_KEY:-}'
+            RUST_APP_PREVIOUS_KEYS: '${RUST_APP_PREVIOUS_KEYS:-${APP_PREVIOUS_KEYS:-}}'
+            # The address browsers and agents reach this instance under.
             APP_URL: '${APP_URL:-http://localhost:8000}'
-            TRUSTED_PROXIES: '${TRUSTED_PROXIES:-}'
-            SESSION_ENCRYPT: 'true'
-            RUN_QUEUE_WORKER: 'true'
+            # Number of reverse proxies in front of the container, so client IPs are recorded correctly.
+            TRUSTED_PROXY_HOPS: '${TRUSTED_PROXY_HOPS:-0}'
+            ALLOW_REGISTRATION: '${ALLOW_REGISTRATION:-true}'
+            ALLOWED_REGISTRATION_DOMAINS: '${ALLOWED_REGISTRATION_DOMAINS:-}'
+            ALLOW_PRIVATE_UPSTREAM_URLS: '${ALLOW_PRIVATE_UPSTREAM_URLS:-false}'
+            MCP_REQUIRE_2026: '${MCP_REQUIRE_2026:-false}'
+            AUDIT_LOG_RETENTION_DAYS: '${AUDIT_LOG_RETENTION_DAYS:-90}'
             GOOGLE_CLIENT_ID: '${GOOGLE_CLIENT_ID:-}'
             GOOGLE_CLIENT_SECRET: '${GOOGLE_CLIENT_SECRET:-}'
             GITHUB_CLIENT_ID: '${GITHUB_CLIENT_ID:-}'
@@ -29,6 +36,7 @@ services:
             OIDC_AUTHORIZE_URL: '${OIDC_AUTHORIZE_URL:-}'
             OIDC_TOKEN_URL: '${OIDC_TOKEN_URL:-}'
             OIDC_USERINFO_URL: '${OIDC_USERINFO_URL:-}'
+            OIDC_JWKS_URL: '${OIDC_JWKS_URL:-}'
             OIDC_CLIENT_ID: '${OIDC_CLIENT_ID:-}'
             OIDC_CLIENT_SECRET: '${OIDC_CLIENT_SECRET:-}'
         volumes:

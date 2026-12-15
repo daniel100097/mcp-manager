@@ -1,19 +1,22 @@
 {
     "compilerOptions": {
         "target": "ESNext",
-        "module": "ESNext",
+        "module": "Preserve",
         "moduleResolution": "bundler",
+        "lib": ["ESNext", "DOM", "DOM.Iterable"],
         "jsx": "react-jsx",
         "strict": true,
+        "noUncheckedIndexedAccess": true,
         "noEmit": true,
-        "isolatedModules": true,
-        "esModuleInterop": true,
         "skipLibCheck": true,
-        "forceConsistentCasingInFileNames": true,
-        "types": ["vite/client", "node"],
+        "allowImportingTsExtensions": true,
+        "verbatimModuleSyntax": true,
+        "resolveJsonModule": true,
+        "types": ["bun"],
         "paths": {
-            "@/*": ["./resources/js/*"]
+            "@/*": ["./src/web/*"],
+            "@server/*": ["./src/server/*"]
         }
     },
-    "include": ["resources/js/**/*.ts", "resources/js/**/*.tsx", "vite.config.ts"]
+    "include": ["src", "tests", "build.ts", "build-server.ts"]
 }

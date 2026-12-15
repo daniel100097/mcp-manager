@@ -1,0 +1,14 @@
+{
+    "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+    "files": {
+        "includes": ["src/**", "tests/**", "*.ts", "*.json", "!src/web/components/ui", "!src/server/db/migrations", "!dist"]
+    },
+    "formatter": { "indentStyle": "space", "indentWidth": 4, "lineWidth": 140 },
+    "css": { "parser": { "tailwindDirectives": true } },
+    "linter": {
+        "rules": {
+            "recommended": true,
+            "style": { "noNonNullAssertion": "off" }
+        }
+    }
+}

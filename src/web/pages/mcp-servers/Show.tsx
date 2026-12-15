@@ -1,0 +1,498 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import type { inferRouterOutputs } from "@trpc/server";
+import { ExternalLink, Play, RefreshCw, Search, Settings2 } from "lucide-react";
+import { type FormEvent, type ReactNode, useMemo, useState } from "react";
+import { useNavigate, useParams } from "react-router";
+import { ConfirmDialog } from "@/components/app/confirm-dialog";
+import { DangerZone } from "@/components/app/danger-zone";
+import { FieldError } from "@/components/app/field";
+import { PageHeader } from "@/components/app/page-header";
+import { SectionCard } from "@/components/app/section-card";
+import { SegmentedControl } from "@/components/app/segmented-control";
+import { Notice, type Tone, ToneBadge } from "@/components/app/tone";
+import { type TestableTool, ToolTesterDrawer } from "@/components/app/tool-tester-drawer";
+import { UsedInCard } from "@/components/app/used-in-card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { useActionHandlers } from "@/lib/actions";
+import { formatRelativeTime } from "@/lib/format";
+import { formatLocalCommand, isLocalOnlyServer, isLocalServer } from "@/lib/servers";
+import { fieldErrors, useTRPC } from "@/lib/trpc";
+import { cn } from "@/lib/utils";
+import { NotFound } from "@/pages/NotFound";
+import type { AppRouter } from "../../../server/router";
+import { useOAuthOutcomeToast } from "./oauth-outcome";
+import { LocalServerSettings, RemoteServerSettings } from "./server-settings";
+import { useSyncServer } from "./sync";
+
+type ServerPage = inferRouterOutputs<AppRouter>["mcpServers"]["get"];
+type Server = ServerPage["server"];
+type Tool = ServerPage["tools"][number];
+type ShareMode = Server["shareMode"];
+
+function formatSyncStatus(status: string): { label: string; tone: Tone } {
+    switch (status) {
+        case "ok":
+            return { label: "Synced", tone: "green" };
+        case "auth_required":
+            return { label: "Auth required", tone: "amber" };
+        case "error":
+            return { label: "Sync error", tone: "red" };
+        default:
+            return { label: "Pending sync", tone: "amber" };
+    }
+}
+
+function formatAuthMode(mode: string): string {
+    switch (mode) {
+        case "none":
+            return "No authentication";
+        case "bearer_token":
+            return "Bearer token";
+        case "custom_header":
+            return "Custom HTTP header";
+        case "query_param":
+            return "Query parameter";
+        case "oauth2":
+            return "OAuth 2.1";
+        default:
+            return mode.replace("_", " ");
+    }
+}
+
+function Stat({ label, value, children }: { label: string; value: ReactNode; children?: ReactNode }) {
+    return (
+        <div className="rounded-xl border bg-card px-5 py-4 shadow-sm">
+            <div className="text-xs text-muted-foreground">{label}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-medium">{value}</div>
+            {children}
+        </div>
+    );
+}
+
+const statNote = "mt-0.5 text-xs text-muted-foreground";
+
+function ToolPrefixCard({ server }: { server: Server }) {
+    const trpc = useTRPC();
+    const [toolPrefix, setToolPrefix] = useState(server.toolPrefix);
+    const save = useMutation(trpc.mcpServers.setToolPrefix.mutationOptions({ ...useActionHandlers() }));
+    const error = fieldErrors(save.error).toolPrefix;
+
+    const submit = (event: FormEvent) => {
+        event.preventDefault();
+        save.mutate({ id: server.id, toolPrefix });
+    };
+
+    return (
+        <SectionCard
+            title="Tool name prefix"
+            description="Optional. With a prefix, this server's tools are named prefix__tool, for example pw__browser_navigate. Without one they keep their own names."
+        >
+            <form onSubmit={submit} className="flex flex-wrap items-start gap-3 px-5">
+                <div className="grid min-w-0 flex-1 gap-1.5 sm:max-w-xs">
+                    <Input
+                        aria-label="Tool name prefix"
+                        value={toolPrefix}
+                        onChange={(event) => setToolPrefix(event.target.value)}
+                        placeholder="none"
+                        className="font-mono"
+                    />
+                    <FieldError message={error} />
+                </div>
+                <Button type="submit" variant="outline" disabled={save.isPending}>
+                    {save.isPending ? "Saving…" : "Save prefix"}
+                </Button>
+            </form>
+        </SectionCard>
+    );
+}
+
+function ShareCard({ server, linkedUserCount }: { server: Server; linkedUserCount: number }) {
+    const trpc = useTRPC();
+    const setShareMode = useMutation(trpc.mcpServers.setShareMode.mutationOptions({ ...useActionHandlers() }));
+    const isLocal = isLocalServer(server);
+    const { shareMode } = server;
+
+    const description = {
+        with_credentials: `Other users add this server and call the tools you have enabled with your credentials, which they cannot view. Added by ${linkedUserCount} ${linkedUserCount === 1 ? "user" : "users"}.`,
+        template: `Other users copy its settings${isLocal ? " (command, arguments, environment variable names)" : " (endpoint URL, authentication mode, header names)"} into a server of their own and bring their own credentials. Your credentials, header values, and environment values are never shared.`,
+        off: isLocal
+            ? "Offer it as a template: others copy the settings and use their own credentials."
+            : "Share it with your credentials, so others use it as is, or as a template, so they set it up with their own credentials.",
+    }[shareMode];
+
+    return (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card px-5 py-4 shadow-sm">
+            <div className="min-w-0 flex-1 basis-64">
+                <h2 className="text-sm font-medium">Share with all users</h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
+                <FieldError message={fieldErrors(setShareMode.error).mode} />
+            </div>
+            <SegmentedControl<ShareMode>
+                ariaLabel={`How ${server.name} is shared`}
+                value={shareMode}
+                onChange={(mode) => setShareMode.mutate({ id: server.id, mode })}
+                options={[
+                    { value: "off", label: "Not shared" },
+                    {
+                        value: "with_credentials",
+                        label: "With my credentials",
+                        disabled: isLocal,
+                        title: isLocal ? "Local servers can only be shared as a template" : undefined,
+                    },
+                    { value: "template", label: "As template" },
+                ]}
+            />
+        </section>
+    );
+}
+
+function ToolRow({ tool, canTest, onTest }: { tool: Tool; canTest: boolean; onTest: (tool: TestableTool) => void }) {
+    const trpc = useTRPC();
+    const setEnabled = useMutation(trpc.mcpServers.setToolEnabled.mutationOptions({ ...useActionHandlers() }));
+
+    return (
+        <li className={cn("flex flex-wrap items-center justify-between gap-4 px-5 py-3.5", tool.isRemovedUpstream && "opacity-55")}>
+            <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-medium break-all">{tool.exposedName}</span>
+                    {tool.exposedName !== tool.upstreamName && (
+                        <span className="font-mono text-xs break-all text-muted-foreground">({tool.upstreamName})</span>
+                    )}
+                    {tool.readOnlyHint && <ToneBadge>Read-only</ToneBadge>}
+                    {tool.isRemovedUpstream && <ToneBadge tone="red">Removed upstream</ToneBadge>}
+                </div>
+                {tool.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{tool.description}</p>}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+                {canTest && !tool.isRemovedUpstream && (
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                            onTest({
+                                targetKind: "mcp_tool",
+                                targetId: tool.id,
+                                name: tool.exposedName,
+                                description: tool.description,
+                                inputSchema: tool.inputSchema,
+                                readOnlyHint: tool.readOnlyHint,
+                            })
+                        }
+                    >
+                        <Play className="size-3" />
+                        Test
+                    </Button>
+                )}
+                <Switch
+                    checked={tool.isEnabled}
+                    onCheckedChange={(isEnabled) => setEnabled.mutate({ toolId: tool.id, isEnabled })}
+                    disabled={tool.isRemovedUpstream}
+                    aria-label={`Toggle ${tool.exposedName}`}
+                />
+            </div>
+        </li>
+    );
+}
+
+function ToolsCard({ server, tools, onTest }: { server: Server; tools: Tool[]; onTest: (tool: TestableTool) => void }) {
+    const [search, setSearch] = useState("");
+    const isLocal = isLocalServer(server);
+    const activeCount = tools.filter((tool) => !tool.isRemovedUpstream).length;
+
+    const filteredTools = useMemo(() => {
+        const query = search.trim().toLowerCase();
+        if (!query) return tools;
+        return tools.filter(
+            (tool) =>
+                tool.exposedName.toLowerCase().includes(query) ||
+                tool.upstreamName.toLowerCase().includes(query) ||
+                (tool.description?.toLowerCase().includes(query) ?? false),
+        );
+    }, [tools, search]);
+
+    return (
+        <SectionCard
+            title={`Tools (${activeCount})`}
+            description={
+                isLocal
+                    ? "Switch tools on or off for every machine and project this server is added to. Local tools run on your machine, so they cannot be tested from here."
+                    : server.shareMode === "with_credentials"
+                      ? "Switch tools on or off for every machine and project this server is added to, or test one. Tools you switch off are not offered to other users either."
+                      : "Switch tools on or off for every machine and project this server is added to, or test one."
+            }
+            className={filteredTools.length > 0 ? "pb-0" : undefined}
+        >
+            {tools.length > 4 && (
+                <div className="relative px-5 sm:max-w-xs">
+                    <Search
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-1/2 left-7.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <Input
+                        aria-label="Filter tools"
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                        placeholder="Filter tools…"
+                        className="h-8 pl-8 text-sm"
+                    />
+                </div>
+            )}
+
+            {tools.length === 0 ? (
+                <div className="px-6 py-8 text-center">
+                    <p className="text-sm font-medium">No tools synced yet</p>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                        {isLocal ? (
+                            <>
+                                Add this server to a machine or project above and connect an agent there through{" "}
+                                <code className="font-mono text-xs">mcp-manager-bridge</code>. The bridge starts the command and reports its
+                                tools.
+                            </>
+                        ) : (
+                            <>
+                                Click <strong>Sync tools</strong> to discover tools from this upstream MCP server.
+                            </>
+                        )}
+                    </p>
+                </div>
+            ) : filteredTools.length === 0 ? (
+                <div className="px-6 py-4 text-center text-sm text-muted-foreground">No tools match "{search}".</div>
+            ) : (
+                <ul className="divide-y border-t">
+                    {filteredTools.map((tool) => (
+                        <ToolRow key={tool.id} tool={tool} canTest={!isLocal} onTest={onTest} />
+                    ))}
+                </ul>
+            )}
+        </SectionCard>
+    );
+}
+
+function ServerDetails({ page, deleting, onDelete }: { page: ServerPage; deleting: boolean; onDelete: () => void }) {
+    const { server, tools, credentials, attachedCredential, sharedFrom, linkedUserCount, placements } = page;
+    const trpc = useTRPC();
+    const [showConfig, setShowConfig] = useState(false);
+    const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
+    const [confirmDelete, setConfirmDelete] = useState(false);
+
+    const actionHandlers = useActionHandlers();
+    const setEnabled = useMutation(trpc.mcpServers.setEnabled.mutationOptions({ ...actionHandlers }));
+    const sync = useSyncServer();
+    const startOAuth = useMutation(
+        trpc.mcpServers.startOAuth.mutationOptions({
+            // The provider's sign-in page is on another site, and brings the browser back to this page.
+            onSuccess: ({ url }) => window.location.assign(url),
+            onError: actionHandlers.onError,
+        }),
+    );
+
+    const isLocal = isLocalServer(server);
+    const isLocalOnly = isLocalOnlyServer(server);
+    const isLinked = sharedFrom !== null;
+    const { shareMode } = server;
+    const sharedByLabel = `Shared by ${sharedFrom?.ownerName ?? "another user"}`;
+    const activeTools = tools.filter((tool) => !tool.isRemovedUpstream);
+    const removedCount = tools.length - activeTools.length;
+    const syncInfo = formatSyncStatus(server.syncStatus);
+
+    return (
+        <>
+            <PageHeader
+                backTo="/mcp-servers"
+                backLabel="MCP Servers"
+                title={server.name}
+                subtitle={
+                    isLocal
+                        ? formatLocalCommand(server.localConfig)
+                        : isLinked
+                          ? (sharedFrom.endpointHost ?? undefined)
+                          : server.endpointUrl
+                }
+                badges={
+                    <>
+                        {isLocal && <ToneBadge tone="blue">{isLocalOnly ? "Local only" : "Local"}</ToneBadge>}
+                        {isLinked && <ToneBadge tone="blue">{sharedByLabel}</ToneBadge>}
+                        {shareMode === "with_credentials" && <ToneBadge tone="blue">Shared with your credentials</ToneBadge>}
+                        {shareMode === "template" && <ToneBadge tone="blue">Shared as template</ToneBadge>}
+                        {!server.isEnabled && <ToneBadge tone="red">Disabled</ToneBadge>}
+                        {!isLocalOnly && <ToneBadge tone={syncInfo.tone}>{syncInfo.label}</ToneBadge>}
+                        {server.detectedProtocolVersion && <ToneBadge>MCP {server.detectedProtocolVersion}</ToneBadge>}
+                    </>
+                }
+                actions={
+                    <>
+                        {server.authMode === "oauth2" && (
+                            <Button
+                                disabled={startOAuth.isPending || startOAuth.isSuccess}
+                                onClick={() => startOAuth.mutate({ id: server.id })}
+                            >
+                                <ExternalLink className="size-3.5" />
+                                {attachedCredential?.oauthStatus === "connected" ? "Reconnect OAuth" : "Connect OAuth"}
+                            </Button>
+                        )}
+                        {!isLocal && (
+                            <Button variant="outline" disabled={sync.isPending} onClick={() => sync.mutate({ id: server.id })}>
+                                <RefreshCw className={cn("size-3.5", sync.isPending && "animate-spin")} />
+                                {isLinked ? "Refresh tools" : "Sync tools"}
+                            </Button>
+                        )}
+                        {!isLinked && (
+                            <Button variant="outline" aria-expanded={showConfig} onClick={() => setShowConfig((shown) => !shown)}>
+                                <Settings2 className="size-3.5" />
+                                {showConfig ? "Hide settings" : "Settings"}
+                            </Button>
+                        )}
+                        <div className="flex h-9 items-center gap-2 rounded-md border bg-card px-3 shadow-xs">
+                            <span className="text-xs font-medium">Enabled</span>
+                            <Switch
+                                checked={server.isEnabled}
+                                onCheckedChange={(isEnabled) => setEnabled.mutate({ id: server.id, isEnabled })}
+                                aria-label={`Enable ${server.name}`}
+                            />
+                        </div>
+                    </>
+                }
+            />
+
+            {isLinked && !sharedFrom.isAvailable && (
+                <Notice tone="amber">
+                    <span className="font-medium">No longer shared.</span> The owner stopped sharing or disabled this server, so its tools
+                    are unavailable until they share it again.
+                </Notice>
+            )}
+
+            {server.lastSyncError && !isLinked && (
+                <Notice tone="red" className="break-words">
+                    <span className="font-medium">Last sync error:</span> {server.lastSyncError}
+                </Notice>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <Stat
+                    label={isLocal ? "Runs on" : isLinked ? "Connection" : "Authentication"}
+                    value={
+                        <>
+                            <span>
+                                {isLocal ? "Assigned machines, via bridge" : isLinked ? sharedByLabel : formatAuthMode(server.authMode)}
+                            </span>
+                            {attachedCredential?.oauthStatus && (
+                                <ToneBadge tone={attachedCredential.oauthStatus === "connected" ? "green" : "amber"}>
+                                    {attachedCredential.oauthStatus}
+                                </ToneBadge>
+                            )}
+                        </>
+                    }
+                >
+                    {isLinked && <div className={statNote}>Calls use the owner's credentials. You cannot view or change them.</div>}
+                    {attachedCredential && (
+                        <div className={cn(statNote, "break-words")}>
+                            {isLocal && server.localConfig?.secretEnv
+                                ? `${attachedCredential.name} → ${server.localConfig.secretEnv}`
+                                : attachedCredential.name}
+                        </div>
+                    )}
+                </Stat>
+
+                <Stat
+                    label="Discovered tools"
+                    value={
+                        isLocalOnly
+                            ? "Not reported"
+                            : `${activeTools.filter((tool) => tool.isEnabled).length} enabled of ${activeTools.length}`
+                    }
+                >
+                    <div className={statNote}>
+                        {isLocalOnly
+                            ? "Tools stay on the machine"
+                            : removedCount > 0
+                              ? `${removedCount} removed upstream`
+                              : "All synced tools active upstream"}
+                    </div>
+                </Stat>
+
+                <Stat
+                    label={isLocalOnly ? "Activity" : "Last synced"}
+                    value={isLocalOnly ? "Not recorded" : formatRelativeTime(server.lastSyncedAt)}
+                >
+                    <div className={statNote}>Timeout: {server.timeoutMs} ms</div>
+                </Stat>
+            </div>
+
+            {/* The server stores the prefix normalized, so the field starts over from what was saved. */}
+            <ToolPrefixCard key={server.toolPrefix} server={server} />
+
+            <UsedInCard placements={placements} what="server" name={server.name} target={{ mcpServerId: server.id }} />
+
+            {!isLinked && <ShareCard server={server} linkedUserCount={linkedUserCount} />}
+
+            {showConfig && isLocal && (
+                <LocalServerSettings server={server} credentials={credentials} onSaved={() => setShowConfig(false)} />
+            )}
+            {showConfig && !isLocal && !isLinked && (
+                <RemoteServerSettings server={server} credentials={credentials} onSaved={() => setShowConfig(false)} />
+            )}
+
+            {isLocalOnly ? (
+                <SectionCard
+                    title="Tools stay on the machine"
+                    description="This server is local only. The bridge starts it on assigned machines and passes its tools straight to the agent under their own names."
+                >
+                    <p className="px-5 text-sm text-muted-foreground">
+                        Nothing about its tools or calls is sent here, so there are no per-tool toggles and no activity log entries for it.
+                        To see and control its tools, untick <strong>Local only</strong> in Settings.
+                    </p>
+                </SectionCard>
+            ) : (
+                <ToolsCard server={server} tools={tools} onTest={setTestingTool} />
+            )}
+
+            <DangerZone
+                description={
+                    isLinked
+                        ? `Removing "${server.name}" from your servers unassigns it from your machines and projects. The owner's server is not affected.`
+                        : `Deleting "${server.name}" removes all ${tools.length} synced tools and unassigns it from every machine and project.${
+                              shareMode === "with_credentials" ? " It also disappears for every user who added it." : ""
+                          }`
+                }
+                buttonLabel={isLinked ? "Remove server" : "Delete server"}
+                onAction={() => setConfirmDelete(true)}
+            />
+
+            <ConfirmDialog
+                open={confirmDelete}
+                title={`${isLinked ? "Remove" : "Delete"} "${server.name}"?`}
+                description="All synced tools and machine/project assignments for this MCP server will be permanently deleted."
+                confirmLabel={isLinked ? "Remove server" : "Delete server"}
+                pending={deleting}
+                onConfirm={onDelete}
+                onCancel={() => setConfirmDelete(false)}
+            />
+
+            <ToolTesterDrawer tool={testingTool} onClose={() => setTestingTool(null)} />
+        </>
+    );
+}
+
+export function McpServersShow() {
+    const trpc = useTRPC();
+    const navigate = useNavigate();
+    const id = Number(useParams().id);
+    const isId = Number.isInteger(id) && id > 0;
+    useOAuthOutcomeToast();
+
+    const page = useQuery(trpc.mcpServers.get.queryOptions({ id }, { enabled: isId }));
+    const remove = useMutation(
+        trpc.mcpServers.delete.mutationOptions({ ...useActionHandlers({ onSuccess: () => navigate("/mcp-servers") }) }),
+    );
+    // The deleted server is reloaded, and missing, a moment before the list takes over.
+    const leaving = remove.isPending || remove.isSuccess;
+
+    if (!isId || (page.error?.data?.code === "NOT_FOUND" && !leaving)) return <NotFound />;
+    if (!page.data) return <Skeleton className="h-96 rounded-xl" />;
+
+    return <ServerDetails key={id} page={page.data} deleting={leaving} onDelete={() => remove.mutate({ id })} />;
+}

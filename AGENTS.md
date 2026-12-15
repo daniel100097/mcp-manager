@@ -1,48 +1,91 @@
-# Laravel for Rust Application
+# mcp-manager
 
-This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
+A self-hosted gateway that gives coding agents one MCP endpoint. The Docker image runs the Bun server,
+MCP gateway, and web UI. The standalone `mcp-manager-bridge` executable runs on developer machines.
+`docs/SPEC.md` describes the design: data model, gateway, policy, bridge, security.
 
-## Project Layout
-
-- `src/app.rs` — Application configuration (`Application::configure()`), migrations, auth, routing, and middleware.
-- `src/routes/` — Route definitions (`web.rs`, `api.rs`, `channels.rs`).
-- `src/http/handlers/` — Request handlers organized by resource.
-- `src/http/middleware/` — Application middleware (including `HandleInertiaRequests`).
-- `src/models/` — Database models and factories.
-- `src/config/` — Application configuration structs.
-- `src/console/` — Console commands.
-- `src/events/` & `src/listeners/` — Application events and listeners.
-- `database/migrations/` — SQL migrations.
-- `resources/js/pages/` — Inertia React page components.
-- `tests/` — Feature and direct component tests (`#[laravel::test]`).
+**Stack:** Bun, tRPC, Drizzle ORM on `bun:sqlite`, zod v4, `@modelcontextprotocol/client`, `@modelcontextprotocol/server`, QuickJS (custom tools),
+React, React Router, TanStack Query, Tailwind and shadcn/ui.
 
 ## Commands
 
-- Run tests: `cargo test` (filter by name, e.g. `cargo test posts`)
-- Run app commands: `laravel <command>` (e.g. `laravel route:list`, `laravel list`, `laravel migrate`), or `cargo run -- <command>` if the `laravel` CLI is not installed
-- Lint Rust: `cargo clippy --all-targets`
-- Format Rust: `cargo fmt`
-- Typecheck frontend: `npm run types:check`
-- Lint/format frontend: `npm run check` / `npm run check:fix`
-- Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
+- Run in development: `bun run dev` (`bun --hot src/server/main.ts serve`, reads `.env`)
+- Run a CLI command: `bun src/server/main.ts <serve | user:create | key:generate | import:rust>` or `bun run bridge --help`
+- Run tests: `bun test`, one file with `bun test tests/<file>`
+- Typecheck: `bunx tsc --noEmit`
+- Lint and format: `bunx biome check .`, fix with `bunx biome check --write <files>`
+- Build the bridge: `bun build.ts` (`dist/mcp-manager-bridge`), `bun build.ts <bun-target>` to cross-compile,
+  `bun build.ts --all` for every release platform
+- Build the server image with `docker build -t mcp-manager:local .`.
+- Test both with `MCPM_BRIDGE_BINARY=dist/mcp-manager-bridge MCPM_TEST_IMAGE=mcp-manager:local bun test`.
+
+## Layout
+
+```
+src/server/main.ts          Bun entry point for serve, user:create, key:generate and import:rust
+src/server/env.ts           Settings from the environment (`env()`), replaceable in tests
+src/server/db/schema.ts     Drizzle schema (bun:sqlite). Types: User, Machine, Project, McpServer, …
+src/server/db/index.ts      `db` (live binding), `openDatabase`, `setDatabase`, `isUniqueViolation`
+src/server/db/migrations/   SQL migrations, bundled into the server image and run on start
+src/server/db/import-rust.ts    Automatic Rust volume migration and manual snapshot import
+src/server/crypto.ts        `encrypt`/`decrypt`/`encryptJson`/`decryptJson`, `sha256Hex`, `randomBase62`
+src/server/auth/            Better Auth sessions and password login, openid-client for SSO
+src/server/trpc.ts          `router`, `publicProcedure`, `protectedProcedure`, `invalid(field, msg)`, `notFound()`
+src/server/domain/          Pure domain logic: slugs, naming, policy, assignments, credentials, tokens, custom tools
+src/server/http.ts          Bun.serve wiring; `handleApiRequest(request, info)` routes all non-UI requests
+src/server/routers/         tRPC routers, one per resource, combined in src/server/router.ts
+src/server/gateway/         The `/mcp` endpoint agents connect to
+src/server/bridge-api/      The `/bridge/*` machine-token API the bridge CLI calls
+src/server/upstream/        Talking to upstream MCP servers: SSRF guard, client pool, OAuth, tool sync
+src/server/custom-tools/    QuickJS sandbox in a separate Bun worker for each custom tool
+src/server/uploads/         Staged file uploads
+src/server/audit.ts         Activity log
+src/server/tasks.ts         Recurring housekeeping
+src/bridge/                 The `mcp-manager-bridge` CLI: options, project detection, gateway client, local servers
+src/web/                    React app (shadcn components in src/web/components/ui)
+tests/                      `bun test`; tests/setup.ts gives every test a fresh in-memory database
+build.ts                    Compiles the standalone bridge
+build-server.ts             Bundles JavaScript and web assets for the image
+Dockerfile, docker-compose.yml, .github/workflows/ci.yml   Packaging and CI
+```
 
 ## Conventions
 
-- Check the installed framework docs first. Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks—use the `writing-laravel-rust-apps` skill to locate and read the exact Markdown docs for the installed `laravel-rust` version.
-- Check sibling files before adding new code and match the application's existing patterns. Be disciplined about creating new folders—organize cleanly by domain, keep a model's factory and policy in the same file as the model, and group small sets of events or listeners together rather than splitting every type into its own file.
-- Keep handlers lean and resource-oriented, using standard CRUD actions (`index`, `show`, `create`, `store`, `edit`, `update`, `destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler module rather than adding custom verb functions to an existing resource.
-- Write expressive, direct, idiomatic Rust. Favor clear domain names, short cohesive functions, and shallow structure over layers of indirection (no speculative repositories or abstract wrappers). Use comments sparingly—only for a non-obvious *why*, never to narrate what the code does.
-- Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`app.get`, `app.post`, etc.) with subsystem fakes (`queue::fake`, `mail::fake`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
+- **Check sibling files first** and match the existing patterns. Organize by domain; do not add folders or
+  abstractions speculatively.
+- **Style:** direct, readable TypeScript; clear domain names; short functions. Comments only for a non-obvious
+  *why*, never to narrate what the code does. 4-space indent, double quotes (Biome). All user-facing copy in English.
+- **Database:** Drizzle with `bun:sqlite` is synchronous: `db.select().from(t).where(...).all()` / `.get()`,
+  `db.insert(t).values(...).returning().get()`, `db.update(t).set(...).where(...).run()`,
+  `db.transaction((tx) => { ... })` (the callback must be synchronous). Import `db` with a static import
+  (`import { db } from "../db"`); it is a live binding assigned at start, so never copy it into a module-level
+  constant and never destructure it from a dynamic `import()`.
+- Columns are camelCase in TypeScript and snake_case in SQLite. Timestamps are `Date`. JSON columns are typed.
+  Schema changes are forward-only: add a migration, never edit one that has shipped.
+- **Tenancy:** always scope queries by `userId`. One user must never see or change another user's rows; answer
+  as "not found".
+- **Secrets** are stored encrypted with `encrypt`/`encryptJson` and never sent to the browser or logged.
+- **Errors (tRPC):** `invalid("field", "message")` for a user mistake on one input field (forms show it next to
+  the field); `notFound()` for missing or foreign records; plain `TRPCError` otherwise. Validate input with zod.
+- **Wire formats are a contract** with agents and with bridge binaries already installed on developer machines:
+  the `/mcp` endpoint, the `/bridge/*` API (paths, headers, snake_case JSON), upload URLs, the OAuth callback
+  path, tool names, and the error messages agents see. Do not change them casually. The web UI's own API is tRPC
+  with camelCase and can change freely.
+- **The bridge stays light and self-contained.**
+  `src/bridge` may import pure modules from `src/server/domain` but never the database, `env()` or web code.
+  Standard output is the bridge's MCP channel, so it logs to standard error only. The compiled binary does not
+  autoload `.env` or `bunfig.toml`, because the bridge runs inside other people's repositories.
+- **Dependencies:** avoid adding more. Library APIs may be newer than you remember: read the `.d.ts` files in
+  `node_modules` instead of guessing.
 
-## Skills
+## Tests
 
-Load the relevant skill under `.agents/skills/` when working on these areas:
-
-- `writing-laravel-rust-apps` — Locating version-matched framework docs, application structure, resource handlers, action functions, and Rust style.
-- `database-and-models` — Models, typed queries, relationships, forward-only migrations, schema builder, and factories.
-- `validation-and-input` — Typed request bodies (`Valid<T>`), query structs (`Query<T>`), authorization hooks, and custom rules.
-- `auth-and-authorization` — Session/request authentication, auth pages, `#[policy]` structs, and permission checks.
-- `queues-and-workflows` — Queued jobs, durable workflows, events, listeners, and scheduled tasks.
-- `testing-laravel-rust-apps` — Writing feature tests, database/factory/seeder setup, faking subsystems, and testing jobs and scheduled code directly.
-- `inertia-frontend` — Building Inertia v3 + React + TypeScript pages, forms, shared props, and Vite Plus assets.
-- `upgrading-laravel-rust` — Upgrading `laravel-rust` to the latest release and applying applicable changes from the bundled `docs/upgrade.md`.
+- Test behavior through the public surface: the tRPC caller (`caller(user)`), `handleApiRequest`, exported
+  functions, or for the bridge the CLI itself as a child process. Do not test library behavior.
+- `tests/helpers.ts` has `createUser`, `createMachine`, `createProject`, `caller(user)`; helpers for one area live
+  in `tests/helpers.<area>.ts` (`tests/helpers.bridge.ts` has a fake remote for the bridge).
+- For upstream MCP servers, start a real in-process one on port 0 with `Bun.serve` and the MCP SDK (set
+  `allowPrivateUpstreamUrls: true` via `setEnv(testEnv({...}))`). No test may need the network.
+- Listen on port 0 or a random high port. Stop every process a test starts by PID, never by name: other programs
+  named `mcp-manager` may be running on the machine.
+- Before you finish: `bunx tsc --noEmit`, `bunx biome check .`, `bun test`.
