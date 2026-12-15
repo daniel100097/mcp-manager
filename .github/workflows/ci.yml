@@ -2,7 +2,7 @@ name: CI
 
 on:
     push:
-        branches: [main, master, laravel-rust]
+        branches: [main, master, bun-rewrite]
         tags: ['v*']
     pull_request:
 
@@ -14,75 +14,53 @@ concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+    BUN_VERSION: 1.4.5
+
 jobs:
-    rust:
-        name: Rust
-        runs-on: ubuntu-latest
-        env:
-            CARGO_TERM_COLOR: always
-            CARGO_INCREMENTAL: 0
-            # Override .cargo/config.toml's shared local build-dir for rust-cache.
-            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DB_CONNECTION: sqlite
-        steps:
-            - uses: actions/checkout@v4
-
-            - uses: dtolnay/rust-toolchain@stable
-              with:
-                  components: rustfmt, clippy
-
-            - name: Check formatting
-              run: cargo fmt --check
-
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  cache-on-failure: true
-
-            - name: Lint
-              run: cargo clippy --all-targets -- -D warnings
-
-            - name: Test
-              run: cargo test
-
-    frontend:
-        name: Frontend
+    check:
+        name: Check
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
 
-            - uses: actions/setup-node@v4
+            - uses: oven-sh/setup-bun@v2
               with:
-                  node-version: 24
-                  cache: npm
+                  bun-version: ${{ env.BUN_VERSION }}
 
             - name: Install dependencies
-              run: npm ci
+              run: bun install --frozen-lockfile
 
             - name: Typecheck
-              run: npm run types:check
+              run: bunx tsc --noEmit
 
             - name: Lint and format
-              run: npm run check
+              run: bunx biome check .
 
-            - name: Build assets
-              run: npm run build
+            - name: Test
+              run: bun test
+
+            - name: Build the bridge executable and server JavaScript
+              run: bun run build:bridge && bun run build:server
+
+            - name: Test the release entry points
+              run: bun test tests/bridge.cli.test.ts tests/gateway.bridge.test.ts tests/server.cli.test.ts tests/import-rust.test.ts
+              env:
+                  MCPM_BRIDGE_BINARY: dist/mcp-manager-bridge
+                  MCPM_SERVER_ENTRY: dist/server/main.js
 
     docker:
         name: Docker
-        needs: [rust, frontend]
+        needs: [check]
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
 
             - uses: docker/setup-buildx-action@v3
 
-            - name: Log in to GitHub Container Registry
-              if: github.event_name != 'pull_request'
-              uses: docker/login-action@v3
+            - uses: oven-sh/setup-bun@v2
               with:
-                  registry: ghcr.io
-                  username: ${{ github.actor }}
-                  password: ${{ secrets.GITHUB_TOKEN }}
+                  bun-version: ${{ env.BUN_VERSION }}
 
             - name: Extract Docker metadata
               id: meta
@@ -97,51 +75,88 @@ jobs:
                       type=sha,prefix=sha-
                       type=raw,value=latest,enable={{is_default_branch}}
 
-            - name: Build and push Docker image
+            - name: Build the server image
               uses: docker/build-push-action@v6
               with:
                   context: .
-                  file: ./Dockerfile
-                  push: ${{ github.event_name != 'pull_request' }}
-                  tags: ${{ steps.meta.outputs.tags }}
+                  load: true
+                  tags: mcp-manager:test
                   labels: ${{ steps.meta.outputs.labels }}
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
 
+            - name: Test the bridge against the server container
+              run: |
+                  bun install --frozen-lockfile
+                  bun run build:bridge
+                  bun test tests/docker.test.ts
+              env:
+                  MCPM_BRIDGE_BINARY: dist/mcp-manager-bridge
+                  MCPM_TEST_IMAGE: mcp-manager:test
+
+            - name: Log in to GitHub Container Registry
+              if: github.event_name != 'pull_request'
+              uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Publish the tested server image
+              if: github.event_name != 'pull_request'
+              env:
+                  IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+              run: |
+                  while IFS= read -r tag; do
+                      [ -n "$tag" ] || continue
+                      docker tag mcp-manager:test "$tag"
+                      docker push "$tag"
+                  done <<< "$IMAGE_TAGS"
+
     binaries:
-        name: CLI binary (${{ matrix.target }})
+        name: Release bridge binaries
         if: startsWith(github.ref, 'refs/tags/v')
-        needs: [rust]
-        runs-on: ${{ matrix.os }}
+        needs: [check, docker]
+        runs-on: ubuntu-latest
         permissions:
             contents: write
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - os: ubuntu-latest
-                      target: x86_64-unknown-linux-gnu
-                    - os: macos-latest
-                      target: aarch64-apple-darwin
         env:
-            CARGO_TERM_COLOR: always
-            CARGO_INCREMENTAL: 0
             GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         steps:
             - uses: actions/checkout@v4
 
-            - uses: dtolnay/rust-toolchain@stable
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: ${{ env.BUN_VERSION }}
 
-            - uses: Swatinem/rust-cache@v2
+            - name: Install dependencies
+              run: bun install --frozen-lockfile
 
-            - name: Build release binary
-              run: cargo build --release --locked
+            # Bun cross-compiles, so one runner builds every platform: dist/mcp-manager-bridge-<os>-<arch>[.exe].
+            - name: Build bridge binaries for all platforms
+              run: bun run build:all
 
             - name: Package
-              run: tar -czf "mcp-manager-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C target/release mcp-manager
+              working-directory: dist
+              run: |
+                  for target in linux-x64 linux-arm64 darwin-x64 darwin-arm64; do
+                      mkdir -p "package/$target"
+                      cp "mcp-manager-bridge-$target" "package/$target/mcp-manager-bridge"
+                      tar -czf "mcp-manager-bridge-${GITHUB_REF_NAME}-$target.tar.gz" -C "package/$target" mcp-manager-bridge
+                  done
+                  mkdir -p package/windows-x64
+                  cp mcp-manager-bridge-windows-x64.exe package/windows-x64/mcp-manager-bridge.exe
+                  (cd package/windows-x64 && zip -q "../../mcp-manager-bridge-${GITHUB_REF_NAME}-windows-x64.zip" mcp-manager-bridge.exe)
 
-            # Both matrix jobs race to create the release, so the loser's failure is expected.
             - name: Upload to GitHub release
               run: |
-                  gh release create "${{ github.ref_name }}" --generate-notes || true
-                  gh release upload "${{ github.ref_name }}" "mcp-manager-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" --clobber
+                  assets=(dist/mcp-manager-bridge-"$GITHUB_REF_NAME"-*.tar.gz dist/mcp-manager-bridge-"$GITHUB_REF_NAME"-*.zip)
+                  if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+                      gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+                  else
+                      notes=(--generate-notes)
+                      if [[ -f "docs/releases/$GITHUB_REF_NAME.md" ]]; then
+                          notes=(--notes-file "docs/releases/$GITHUB_REF_NAME.md")
+                      fi
+                      gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" "${notes[@]}" "${assets[@]}"
+                  fi

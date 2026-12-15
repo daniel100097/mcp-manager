@@ -1,34 +1,273 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# mcp-manager
 
-## About Laravel
+A self-hosted gateway that gives every coding agent you use (Claude Code, Codex, Cursor, OpenCode, …) one MCP
+endpoint. You decide in a web UI which MCP servers and tools each machine and project gets. Upstream credentials
+stay on the server, and every tool call is recorded in an activity log.
 
-Laravel for Rust is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+## Concepts
 
-- [Simple, fast routing engine](https://laravel.com/rust/docs/routing).
-- Modern frontends in React or Vue with [Inertia](https://laravel.com/rust/docs/inertia).
-- Expressive [request validation](https://laravel.com/rust/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/rust/docs/session) and [cache](https://laravel.com/rust/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/rust/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/rust/docs/migrations).
-- [Robust background job processing](https://laravel.com/rust/docs/queues).
-- [Concurrent task management](https://laravel.com/rust/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/rust/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/rust/docs/broadcasting).
+| Thing | What it is |
+| --- | --- |
+| **Machine** | A computer your agents run on (laptop, devbox, CI). Agents authenticate with one of its **machine tokens**. |
+| **Project** | A code base on **one machine**, identified by a project key such as `acme-api`. A project gets **everything added to its machine**, plus what you add to the project itself. The same repository on a second machine is a second project. |
+| **MCP server** | A remote MCP server (Streamable HTTP), or a local stdio server that `mcp-manager-bridge` starts on your machine. Its tools are switched on or off on the server and apply everywhere it is added. |
+| **Custom tool** | A small JavaScript tool that runs in a sandbox on the server. |
+| **Credential** | An encrypted secret (API key, bearer token, OAuth connection) that the server injects into upstream calls. Agents never see it. |
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+You add MCP servers and custom tools in two places:
 
-## Learning Laravel
+- **On a machine**: available to agents on that machine in every project.
+- **On a project**: available only while an agent works on that project, on top of what the machine has.
 
-Laravel for Rust has extensive and thorough [documentation](https://laravel.com/rust/docs), making it a breeze to get started with the framework. If you're new to Laravel for Rust, start with the [installation guide](https://laravel.com/rust/docs/installation).
+Something added to a machine can't also be added to one of its projects, because the project already has it. If you
+add a server to a machine, it is removed from that machine's projects. The project page lists what it gets from its
+machine and links to that machine.
 
-## Code of Conduct
+## Running the server
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Upgrading from Rust v0.14.0? The Docker image [migrates the existing volume automatically](#importing-a-rust-installation).
 
-## Security Vulnerabilities
+The server ships as a Docker image. Bun runs the web UI, API, MCP gateway, and custom tool workers in one
+container. Install the separate `mcp-manager-bridge` executable on developer machines that run local stdio tools.
+Agents that use only the HTTP endpoint need no local installation.
 
-Please review [our security policy](https://github.com/laravel/rust/security/policy) on how to report security vulnerabilities.
+### Docker Compose
+
+Build the image from this checkout, then generate a key once for a **new installation**.
+
+```sh
+docker build -t mcp-manager:local .
+docker run --rm mcp-manager:local key:generate
+```
+
+Save the output as `APP_KEY` in `.env` and set `APP_URL` to the URL users and agents will visit. Keep the key
+safe because it encrypts credentials. For an existing installation, reuse the original key.
+
+```sh
+docker compose up -d
+docker compose run --rm mcp-manager user:create you@example.com "Your Name"
+```
+
+The account command prompts for a password. For automation, pass an existing environment variable with
+`docker compose run --rm -e MCPM_PASSWORD mcp-manager user:create you@example.com "Your Name"`.
+The same command works against a running instance because Compose shares the `mcp_manager_storage` volume.
+SQLite and staged uploads live there. The server creates and migrates its database on startup.
+
+Published images are at `ghcr.io/daniel100097/mcp-manager`. To use one, replace `mcp-manager:local` in the Compose
+file and key generation command with your chosen image tag and skip the local build.
+
+### Signing in
+
+People sign in with a password for accounts created with `user:create`, or through single sign-on.
+For single sign-on, configure at least one provider: `GOOGLE_*`, `GITHUB_*`, `MICROSOFT_*`, or a generic `OIDC_*`
+provider (see `.env.example`), and register `<APP_URL>/auth/<google|github|microsoft|oidc>/callback` as its redirect
+URL. Better Auth manages password sign-in and signed browser sessions. The app uses `openid-client` to handle
+the provider redirects and validate responses. A new identity needs a verified email to create an account or
+match an existing verified account. Registration and email domain settings still apply to new accounts.
+
+For generic OpenID Connect, set `OIDC_ISSUER_URL` to the exact issuer, including any trailing slash, and set
+`OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. The app discovers the endpoints and signing keys. To bypass discovery,
+set all four endpoint overrides, including `OIDC_JWKS_URL` for the provider's public signing keys. The provider
+must return a signed ID token and a matching UserInfo subject.
+
+### Importing a Rust installation
+
+**Docker automatically imports v0.14.0 on first startup.** Stop the Rust service, back up its storage volume
+and original `APP_KEY`, and keep the previous image available for rollback. Use the same Compose project name,
+`mcp_manager_storage` volume, `APP_KEY`, public URL, and SSO settings. Set `COMPOSE_PROJECT_NAME` to the old
+project name if the new checkout is in another directory.
+
+```sh
+# Stop the old service before starting the new one. Keep its volume.
+docker compose stop mcp-manager
+# From the Bun checkout, with the original project name and environment
+docker compose up -d --build
+docker compose logs mcp-manager
+```
+
+The server reads `/app/storage/app/database.sqlite` and creates `/app/storage/database.sqlite`. It includes
+committed SQLite WAL records and keeps the original database intact. The import runs before the server accepts
+requests. A completion record is committed with the imported rows, so restarts keep later changes. If the Bun
+database already contains data, automatic import leaves it alone. A failed conversion rolls back every imported
+record and stops startup. Correct the error and restart to retry.
+
+To preview the counts before starting the new image, run `docker compose build` and then
+`docker compose run --rm mcp-manager import:rust --dry-run`. The dry run converts the data in memory.
+The import never runs tools or contacts providers. Only use a trusted source database.
+
+**With a separate snapshot**, use the manual import command before starting the service. It requires an empty
+Bun installation. Create a consistent backup with SQLite because copying only a live database file can omit
+recent writes. Mount the backup directory read-only and grant the container user (UID 10001) read access.
+
+```sh
+mkdir -p rust-backup
+sqlite3 /path/to/rust/storage/app/database.sqlite ".backup 'rust-backup/rust.sqlite'"
+docker compose run --rm -v "$PWD/rust-backup:/import:ro" mcp-manager import:rust /import/rust.sqlite --dry-run
+docker compose run --rm -v "$PWD/rust-backup:/import:ro" mcp-manager import:rust /import/rust.sqlite
+docker compose up -d
+```
+
+**Changing encryption keys** is optional. If the Bun `APP_KEY` differs, set `RUST_APP_KEY` to the original
+key for the first start. If Rust previously rotated keys, set `RUST_APP_PREVIOUS_KEYS` to the comma-separated
+list of older keys. Compose also recognizes the old `APP_PREVIOUS_KEYS` setting. Keep keys out of command
+arguments. Laravel AES-CBC and AES-GCM payloads are authenticated and re-encrypted with the Bun key. Remove
+the old key variables from the service environment after successful migration and retain them with the backup.
+
+The import keeps users and password hashes, linked SSO identities, machines, projects, token restrictions and
+revocations, credentials, OAuth tokens, server settings and shares, synced tools, custom tools and their
+credential bindings, assignments, and activity history. For older project layouts the importer picks a machine
+using bound tokens, then recent activity, then the owner's first machine, creating one if needed. When
+several machines have active tokens locked to the same project, each gets a copy with its own token bindings
+and project assignments. Projects inherit machine assignments. Disabled and redundant project assignments are omitted. If your source still has
+per-agent filters or tool overrides, apply Rust migrations to a backup copy first.
+
+The v0.14.0 bridge continues to work with the migrated gateway. After startup, sign in again and check your
+machines, projects and a representative tool call. Reconnect
+any OAuth provider that lacks refresh metadata or rejects the old grant. Sessions, pending authorization flows,
+temporary uploads, caches and queued jobs stay behind. Re-run any pending tool syncs. To roll back, stop Bun
+and restart the previous Rust release with its original database and key. Later Bun writes are separate.
+
+### Upgrading an existing Bun installation
+
+Stop the service and back up the SQLite database and `APP_KEY` before updating the Docker image. Start the new container
+with the same database path and key. Drizzle applies the embedded migrations on startup. The upgrade keeps existing
+passwords, SSO links, projects, credentials, and machine tokens. Everyone must sign in to the web UI again because
+the session cookie format changed. Rollback requires restoring the backup.
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_KEY` | none, required | Encrypts stored secrets. Generate with `docker run --rm mcp-manager:local key:generate`. |
+| `APP_URL` | `http://localhost:8000` | The address browsers and agents reach the instance under. |
+| `SERVER_HOST`, `SERVER_PORT` | `0.0.0.0`, `8000` | Where the server listens. |
+| `DATABASE_PATH` | `storage/database.sqlite` | The SQLite database. |
+| `STORAGE_DIR` | `storage` | Directory for staged uploads. |
+| `ALLOW_REGISTRATION` | `true` | Set to `false` to stop single sign-on from creating new accounts. |
+| `ALLOWED_REGISTRATION_DOMAINS` | empty | Comma-separated email domains allowed to sign up. |
+| `ALLOW_PRIVATE_UPSTREAM_URLS` | `false` | Allow MCP servers on private or LAN addresses (homelab). |
+| `AUDIT_LOG_RETENTION_DAYS` | `90` | How long activity is kept. |
+| `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front, so client IPs are recorded correctly. |
+| `MCP_REQUIRE_2026` | `false` | Only accept agents that speak the 2026-07-28 MCP protocol version. |
+
+## Getting started
+
+1. **Add a machine** under *Machines*, then issue a **token** for it. Tokens are masked; click **Show** or **Copy** to
+   see one. A token can be locked to an agent, or to one project on that machine.
+2. **Add MCP servers** under *MCP Servers → Add MCP server*. For a server that needs a key, paste the secret straight
+   into the form. It is stored as an encrypted credential with the server, and you can pick a stored credential
+   instead. OAuth servers are connected from the server page after adding.
+3. **Add servers to the machine** (all projects there) on the machine page, or to a single **project** on the project
+   page. Server names link to their pages, and a server's page lists every machine and project it is used in.
+4. **Connect an agent**: click *Connect agent* on the machine or project page for ready-made snippets.
+
+### Connecting agents
+
+Agents can connect two ways:
+
+- **Directly over HTTP**: point the agent at `https://<your-host>/mcp?agent=<name>&project=<key>` with the header
+  `Authorization: Bearer <machine token>`. The agent must be named (`?agent=`, an `X-MCP-Agent` header, or a token
+  locked to an agent). The project key is looked up **on the token's machine**.
+- **Through the bridge** (needed for local stdio servers): put the `mcp-manager-bridge` binary on the machine's `PATH` and
+  register it as a stdio MCP server:
+
+  ```sh
+  claude mcp add mcpm -e MCP_MANAGER_URL=https://mcp.example.com -e MCP_MANAGER_TOKEN=mcpm_mt_... \
+    -- mcp-manager-bridge --agent claude-code
+  ```
+
+  Without `--project`, the bridge uses the name of the git repository it starts in, the same for all of the
+  repository's worktrees. `mcp-manager-bridge --help` lists all options.
+
+[Download](https://github.com/daniel100097/mcp-manager/releases/latest) `mcp-manager-bridge-<version>-<os>-<arch>.tar.gz` for Linux or macOS (x64 or arm64), or the
+Windows x64 ZIP from the releases page. Unpack the executable into a directory on your `PATH`. To build
+locally, run `bun install && bun run build:bridge` and copy `dist/mcp-manager-bridge`.
+
+Existing agent configs that use `mcp-manager bridge --agent …` can switch to `mcp-manager-bridge --agent …`.
+The bridge also accepts the old leading `bridge` argument if you install it under the old executable name.
+
+The bridge runs without a database or `APP_KEY` and ignores `.env` files. When connecting to a local stdio
+server, the SDK starts a short-lived process for protocol discovery before starting the session. Local server
+commands should tolerate this extra startup.
+
+If a project key is unknown on a machine, the project is created there on first use. You can switch this off per
+machine with *Auto-discover project keys*. You can also create projects yourself under *Projects*; pick the machine
+they belong to.
+
+## Rate limits and custom tool execution
+
+The gateway and bridge share 120 requests per minute per machine token. Project auto-discovery allows 30 new
+projects per hour per machine. Limits use `rate-limiter-flexible` in memory and reset on process restart.
+
+Each custom tool runs in a fresh QuickJS sandbox inside a Bun worker. The HTTP server can answer other requests
+during execution. The worker runs inside the server container. The server allows four concurrent runs per user and sixteen
+in total. Each run has a 1–30 second deadline, a configurable memory limit, and a 128 KiB QuickJS stack.
+
+## Tool names
+
+Agents see a server's tools under their own names, e.g. `get_issue`. Give a server a **tool name prefix** to name them
+`<prefix>__<tool>`, e.g. `yt__get_issue`. Without a prefix, a name is only prefixed with the server's slug when two of
+your servers have a tool of that name.
+
+Custom tools work the same way. A custom tool is named after its slug, or `<prefix>__<slug>` if you give it a prefix
+in its settings. A custom tool can't take a name an MCP tool already uses. Custom tools created before prefixes
+existed keep their `custom__<slug>` names.
+
+## Sharing MCP servers
+
+On a server's page, choose how it is shared with all users of the instance:
+
+| Mode | What others get |
+| --- | --- |
+| **Not shared** | Nothing. |
+| **With my credentials** | They add the server as is, and their calls use your endpoint and credentials, which they never see. Tools you switch off are off for them too. If you stop sharing, their copy stops working. Remote servers only. |
+| **As template** | They get your settings prefilled in *Add MCP server*: endpoint URL, auth mode, header names, or for local servers the command, arguments, and environment variable names. They add their own secret. Your credentials, header values, and environment values are never shared. |
+
+Offers show up under *MCP Servers → Shared with you*, with **Add to my servers** or **Use template**.
+
+## Letting agents manage the setup
+
+Under *Settings*, you can switch on **agent management**. Agents then get `mcp_manager__*` tools: they can read the
+setup, add servers (secrets they pass are stored as credentials and never returned), add servers to machines or
+projects, and switch servers and tools on or off. A project is looked up on the agent's own machine unless `machine` is
+given too.
+
+## Development
+
+mcp-manager is written in TypeScript and runs on [Bun](https://bun.com): tRPC and Drizzle (SQLite) on the server,
+React and shadcn/ui in the web UI.
+
+The gateway and bridge use the official [MCP server](https://www.npmjs.com/package/@modelcontextprotocol/server)
+and [client](https://www.npmjs.com/package/@modelcontextprotocol/client) packages. They negotiate MCP 2026-07-28
+through `server/discover` and support older clients through `initialize`. For older clients, the SDK wraps scalar
+and array tool output in an object with a `result` field and provides a text fallback.
+
+```sh
+bun install
+cp .env.example .env
+bun src/server/main.ts key:generate        # put the output into .env as APP_KEY
+bun src/server/main.ts user:create you@example.com "Your Name"
+bun run dev                         # http://localhost:8000, reloads on changes
+```
+
+```sh
+bun test                            # all tests; bun test tests/<file> for one
+bunx tsc --noEmit                   # typecheck
+bunx biome check .                  # lint and format; add --write to fix
+bun run build:bridge                # native executable in dist/mcp-manager-bridge
+bun run build:all                   # cross-compile the bridge for all five release targets
+bun run build:server                # JavaScript and web assets used by the Docker image
+MCPM_BRIDGE_BINARY=dist/mcp-manager-bridge MCPM_SERVER_ENTRY=dist/server/main.js bun test
+docker build -t mcp-manager:local .
+MCPM_BRIDGE_BINARY=dist/mcp-manager-bridge MCPM_TEST_IMAGE=mcp-manager:local bun test tests/docker.test.ts
+```
+
+After editing the Drizzle schema, run `bunx drizzle-kit generate --name <description>` and review the SQL under
+`src/server/db/migrations`. Rebuild the server image to include the new journal and migration files.
+
+See [`docs/SPEC.md`](docs/SPEC.md) for the original Rust design and the shared product requirements.
+[`AGENTS.md`](AGENTS.md) describes the layout of the code and its conventions.
 
 ## License
 
-Laravel for Rust is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+MIT, see [LICENSE](LICENSE).
