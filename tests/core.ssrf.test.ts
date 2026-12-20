@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import * as realDns from "node:dns/promises";
-import { rejectExternalSchemaRefs } from "../src/server/execution";
 import { classifyTransportError } from "../src/server/upstream/client";
 import {
     httpsUrlOnAllowlist,
@@ -176,23 +175,17 @@ describe("error messages", () => {
         expect(scrubbed.kind).toBe("transport");
         expect(scrubbed.message).toBe("Upstream MCP error: server said: token [REDACTED] is wrong");
     });
-});
 
-describe("JSON Schema references", () => {
-    test("may only point inside the schema", () => {
-        expect(
-            rejectExternalSchemaRefs({
-                type: "object",
-                $defs: { id: { type: "string" } },
-                properties: { issue: { $ref: "#/$defs/id" }, self: { $ref: "#" } },
-            }),
-        ).toBeNull();
-
-        expect(rejectExternalSchemaRefs({ properties: { a: { $ref: "https://evil.example.com/schema.json" } } })).toContain(
-            "External `$ref`",
-        );
-        expect(rejectExternalSchemaRefs({ properties: { a: { $ref: "file:///etc/passwd" } } })).toContain("file:///etc/passwd");
-        expect(rejectExternalSchemaRefs({ anyOf: [{ $ref: 5 }] })).toContain("`$ref` must be");
+    test("mask encoded secrets and bound expansion even for short header values", () => {
+        const secret = "sample /+value!";
+        const encoded = encodeURIComponent(secret);
+        const form = new URLSearchParams({ key: secret }).toString();
+        const error = classifyTransportError(`Failed: ${secret}, ${encoded}, ${form}`, [secret, "sample"]);
+        expect(error.message).toBe("Upstream MCP error: Failed: [REDACTED], [REDACTED], key=[REDACTED]");
+        expect(classifyTransportError("X".repeat(8192), ["X", "E", "D"]).message).toBe("Upstream MCP error: [REDACTED]");
+        const large = classifyTransportError(`HTTP 401: ${"X".repeat(1024 * 1024)}`, ["X"]);
+        expect(large.isAuthRequired).toBe(true);
+        expect(large.message).toContain("oversized error omitted");
     });
 });
 

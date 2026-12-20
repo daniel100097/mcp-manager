@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { db, machineTokens } from "../src/server/db";
+import { activityLogs, db, machineTokens } from "../src/server/db";
 import { generateMachineToken, hashToken } from "../src/server/domain/tokens";
 import { caller, createMachine, createProject, createUser } from "./helpers";
 import { createToken, expectInvalid, expectNotFound, failure, unusedUserId } from "./helpers.app";
+import { mcp } from "./helpers.gateway";
 
 test("users issue and revoke machine tokens", async () => {
     const user = await createUser();
@@ -126,4 +127,65 @@ test("reading tokens in full is limited to 60 times a minute", async () => {
     expect((await failure(api.tokens.secrets())).code).toBe("TOO_MANY_REQUESTS");
     // The limit is per user.
     await caller(await createUser()).tokens.secrets();
+});
+
+test("rotation keeps agent and project locks, clamps the grace period and rejects repeat rotation", async () => {
+    const owner = await createUser();
+    const machine = createMachine(owner);
+    const project = createProject(machine);
+    const api = caller(owner);
+    const { id, plaintext, expiresAt } = await api.tokens.create({
+        name: "CI",
+        machineId: machine.id,
+        boundAgentSlug: "Codex",
+        boundProjectId: project.id,
+        expiresInDays: 1,
+    });
+    const foreign = caller(await createUser());
+    await expectNotFound(foreign.tokens.rotate({ id }));
+    await expectNotFound(foreign.tokens.delete({ id }));
+    await expectInvalid(api.tokens.rotate({ id, graceHours: -1 }), "graceHours");
+    await expectInvalid(api.tokens.rotate({ id, expiresInDays: 0 }), "expiresInDays");
+    const replacement = await api.tokens.rotate({ id, graceHours: 48 });
+    expect(replacement).toMatchObject({
+        machineId: machine.id,
+        name: "CI",
+        boundAgentSlug: "codex",
+        boundProjectKey: project.projectKey,
+        expiresAt,
+    });
+    expect(replacement.plaintext).not.toBe(plaintext);
+    expect((await api.tokens.list()).tokens.find((token) => token.id === id)?.expiresAt).toEqual(expiresAt);
+    expect((await api.tokens.secrets()).secrets).toEqual({ [replacement.id]: replacement.plaintext });
+    expect((await failure(api.tokens.rotate({ id }))).code).toBe("CONFLICT");
+    expect((await failure(api.tokens.delete({ id }))).code).toBe("CONFLICT");
+    expect((await api.tokens.list()).tokens).toHaveLength(2);
+    for (const secret of [plaintext, replacement.plaintext]) {
+        expect((await mcp({ authorization: `Bearer ${secret}` }, "tools/list")).status).toBe(200);
+    }
+    await api.tokens.revoke({ id });
+    expect((await mcp({ authorization: `Bearer ${plaintext}` }, "tools/list")).status).toBe(401);
+    await api.tokens.delete({ id });
+    expect((await api.tokens.list()).tokens).toHaveLength(1);
+});
+
+test("immediate token rotation blocks the former token and deleting it keeps its activity", async () => {
+    const owner = await createUser();
+    const api = caller(owner);
+    const machine = createMachine(owner);
+    const original = await api.tokens.create({ name: "Laptop", machineId: machine.id, boundAgentSlug: "codex" });
+    expect((await mcp({ authorization: `Bearer ${original.plaintext}` }, "tools/list")).status).toBe(200);
+    const fresh = await api.tokens.rotate({ id: original.id, expiresInDays: 7 });
+    expect(fresh.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000);
+    expect((await mcp({ authorization: `Bearer ${original.plaintext}` }, "tools/list")).status).toBe(401);
+    expect((await mcp({ authorization: `Bearer ${fresh.plaintext}` }, "tools/list")).status).toBe(200);
+    const spare = await api.tokens.create({ name: "Spare", machineId: machine.id });
+    expect((await api.tokens.secrets({ id: spare.id })).secrets).toEqual({ [spare.id]: spare.plaintext });
+    await api.tokens.delete({ id: original.id });
+    expect(db.select().from(activityLogs).where(eq(activityLogs.machineTokenId, original.id)).get()).toBeDefined();
+    await api.tokens.revoke({ id: fresh.id });
+    expect((await failure(api.tokens.rotate({ id: fresh.id }))).code).toBe("CONFLICT");
+    const { token } = createToken(machine, { expiresAt: new Date(1) });
+    expect((await failure(api.tokens.rotate({ id: token.id }))).code).toBe("CONFLICT");
+    await api.tokens.delete({ id: token.id });
 });

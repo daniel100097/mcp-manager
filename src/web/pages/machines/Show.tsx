@@ -9,10 +9,11 @@ import { KNOWN_AGENTS } from "@/components/app/connect-snippets";
 import { type CreatedToken, CreatedTokenBanner } from "@/components/app/created-token-banner";
 import { DangerZone } from "@/components/app/danger-zone";
 import { Field } from "@/components/app/field";
-import { MachineTokenRow } from "@/components/app/machine-token-row";
+import { MachineTokenList } from "@/components/app/machine-token-row";
 import { OptionalSelect } from "@/components/app/optional-select";
 import { PageHeader } from "@/components/app/page-header";
 import { ScopePolicyPanel } from "@/components/app/scope-policy-panel";
+import { TokenExpiry } from "@/components/app/token-expiry";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,6 +45,7 @@ export function MachinesShow() {
 
 function Machine({ page }: { page: MachinePage }) {
     const { machine, tokens, projects } = page;
+    const activeCount = tokens.filter((token) => !token.revokedAt && (!token.expiresAt || token.expiresAt.getTime() > Date.now())).length;
     const trpc = useTRPC();
     const navigate = useNavigate();
     const queryClient = useQueryClient();
@@ -138,7 +140,7 @@ function Machine({ page }: { page: MachinePage }) {
             <DetailsCard machine={machine} />
 
             <DangerZone
-                description={`Deleting "${machine.name}" revokes all ${tokens.length} associated tokens and deletes its ${projects.length} projects and everything added to them.`}
+                description={`Deleting "${machine.name}" revokes ${activeCount} active tokens and deletes its ${projects.length} projects and everything added to them.`}
                 buttonLabel="Delete machine"
                 onAction={() => setConfirmDelete(true)}
             />
@@ -156,14 +158,14 @@ function Machine({ page }: { page: MachinePage }) {
     );
 }
 
-function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token: CreatedToken) => void }) {
+function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token: CreatedToken | null) => void }) {
     const { machine, tokens, projects } = page;
     const trpc = useTRPC();
     const [showNewToken, setShowNewToken] = useState(tokens.length === 0);
-    const [revokingToken, setRevokingToken] = useState<{ id: number; name: string } | null>(null);
     const [name, setName] = useState("");
     const [agent, setAgent] = useState("");
     const [projectId, setProjectId] = useState("");
+    const [expiry, setExpiry] = useState("");
 
     const create = useMutation(
         trpc.tokens.create.mutationOptions({
@@ -172,13 +174,13 @@ function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token:
                     onCreated(token);
                     setName("");
                     setAgent("");
+                    setExpiry("");
                     setProjectId("");
                     setShowNewToken(false);
                 },
             }),
         }),
     );
-    const revoke = useMutation(trpc.tokens.revoke.mutationOptions({ ...useActionHandlers(), onSettled: () => setRevokingToken(null) }));
     const errors = fieldErrors(create.error);
 
     const submit = (event: FormEvent) => {
@@ -188,6 +190,7 @@ function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token:
             name,
             boundAgentSlug: agent || null,
             boundProjectId: projectId ? Number(projectId) : null,
+            expiresInDays: Number(expiry) || null,
         });
     };
 
@@ -212,7 +215,7 @@ function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token:
                 {showNewToken && (
                     <form
                         onSubmit={submit}
-                        className="grid grid-cols-1 gap-4 rounded-lg border bg-muted/40 p-4 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_auto] lg:items-end"
+                        className="grid grid-cols-1 gap-4 rounded-lg border bg-muted/40 p-4 sm:grid-cols-2 lg:items-end xl:grid-cols-[1.2fr_1fr_1fr_1fr_auto]"
                     >
                         <Field label="Token label" error={errors.name} required>
                             {(id) => (
@@ -253,6 +256,7 @@ function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token:
                                 />
                             )}
                         </Field>
+                        <TokenExpiry value={expiry} onChange={setExpiry} error={errors.expiresInDays} />
                         <Button type="submit" disabled={create.isPending}>
                             <KeyRound />
                             {create.isPending ? "Creating…" : "Create token"}
@@ -263,23 +267,9 @@ function TokensCard({ page, onCreated }: { page: MachinePage; onCreated: (token:
                 {tokens.length === 0 ? (
                     <p className="text-sm text-muted-foreground">No tokens created for this machine yet.</p>
                 ) : (
-                    <div className="divide-y rounded-lg border">
-                        {tokens.map((token) => (
-                            <MachineTokenRow key={token.id} token={token} onRevoke={() => setRevokingToken(token)} />
-                        ))}
-                    </div>
+                    <MachineTokenList tokens={tokens} onCreated={onCreated} />
                 )}
             </CardContent>
-
-            <ConfirmDialog
-                open={revokingToken !== null}
-                title={`Revoke "${revokingToken?.name ?? "token"}"?`}
-                description="Any agent using this bearer token will immediately receive 401 Unauthorized on its next MCP request."
-                confirmLabel="Revoke token"
-                pending={revoke.isPending}
-                onConfirm={() => revokingToken && revoke.mutate({ id: revokingToken.id })}
-                onCancel={() => setRevokingToken(null)}
-            />
         </Card>
     );
 }

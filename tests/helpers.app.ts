@@ -208,9 +208,6 @@ export function stubExecutionCore() {
         evictServer: spyOn(sessionPool, "evictServer").mockImplementation(async () => {}),
         evictServersUsingCredential: spyOn(sessionPool, "evictServersUsingCredential").mockImplementation(async () => {}),
         startOAuthFlow: spyOn(oauth, "startOAuthFlow").mockImplementation(async () => "https://provider.example.com/authorize?state=abc"),
-        rejectExternalSchemaRefs: spyOn(execution, "rejectExternalSchemaRefs").mockImplementation((schema) =>
-            JSON.stringify(schema).includes('"$ref":"https://') ? "External `$ref` is not allowed." : null,
-        ),
         executeUpstreamTool: spyOn(execution, "executeUpstreamTool").mockImplementation(async (_user, tool, args) => ({
             toolName: tool.exposedName,
             serverSlug: "server",

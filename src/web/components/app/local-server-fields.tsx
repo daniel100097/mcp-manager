@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Field } from "@/components/app/field";
 import { type CredentialOption, CredentialSelect, NO_SECRET, type SecretChoice, SecretPicker } from "@/components/app/secret-picker";
+import { Notice } from "@/components/app/tone";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -61,6 +62,8 @@ export function LocalServerFields({
     allowNewSecret?: boolean;
 }) {
     const localOnlyId = useId();
+    const packageRunner = /(?:^|[/\\])(?:npx|uvx)(?:\.cmd|\.exe)?$/i.test(values.command.trim());
+    const versionPinned = /(?:@|==)\d+\.\d+\.\d+(?:[-+][\w.-]+)?\s*$/m.test(values.argsText);
     const set = <K extends keyof LocalServerValues>(field: K, value: LocalServerValues[K]) => onChange({ ...values, [field]: value });
 
     return (
@@ -115,6 +118,13 @@ export function LocalServerFields({
                     />
                 )}
             </Field>
+
+            {packageRunner && !versionPinned && (
+                <Notice tone="amber" className="sm:col-span-2">
+                    This command may download new code on startup. Pin the package to a version you trust before granting access to files or
+                    credentials.
+                </Notice>
+            )}
 
             {allowNewSecret ? (
                 <SecretPicker

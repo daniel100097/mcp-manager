@@ -1,4 +1,4 @@
-import { and, asc, eq, or } from "drizzle-orm";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
     type AuthInjectionConfig,
@@ -18,11 +18,12 @@ import {
     projects,
 } from "../db";
 import { type AssignmentScope, type AssignmentTarget, addAssignment } from "../domain/assignments";
-import { createStaticSecret, sealPayload } from "../domain/credentials";
+import { createStaticSecret } from "../domain/credentials";
 import { isLinkedServer, isLocalOnlyServer, isLocalServer } from "../domain/policy";
 import { normalizeProjectKey, normalizeServerSlug, slugifyCredential } from "../domain/slugs";
 import { env } from "../env";
 import { FORBIDDEN_CUSTOM_HEADERS, sessionPool } from "../upstream/client";
+import { updateStoredCredential } from "../upstream/credentials";
 import { validateOutboundUrl } from "../upstream/ssrf";
 import { scheduleSync, syncLinkedServers, syncTools } from "../upstream/sync";
 import type { GatewayContext } from "./context";
@@ -329,8 +330,14 @@ async function setServerEnabled(gateway: GatewayContext, input: z.infer<typeof s
     const server = findServer(gateway.userId, input.server);
     if (!server) return unknown("MCP server", input.server);
 
-    db.update(mcpServers).set({ isEnabled: input.enabled }).where(eq(mcpServers.id, server.id)).run();
-    await sessionPool.evictServer(server.id);
+    db.update(mcpServers)
+        .set({ isEnabled: input.enabled })
+        .where(and(eq(mcpServers.id, server.id), eq(mcpServers.userId, gateway.userId)))
+        .run();
+    if (!isLocalServer(server) && !isLinkedServer(server)) {
+        await sessionPool.evictServer(server.id);
+        if (input.enabled && !server.isEnabled && server.syncStatus === "pending") scheduleSync(server.id);
+    }
 
     return done({ server: server.slug, enabled: input.enabled });
 }
@@ -637,11 +644,21 @@ async function setCredential(gateway: GatewayContext, input: z.infer<typeof newS
     const secret = input.secret.trim();
     if (!name || !secret) return refused("`name` and `secret` must not be empty.");
 
-    const existing = db
+    const matches = db
         .select()
         .from(credentials)
-        .where(and(eq(credentials.userId, gateway.userId), or(eq(credentials.name, name), eq(credentials.slug, slugifyCredential(name)))))
-        .get();
+        .where(
+            and(
+                eq(credentials.userId, gateway.userId),
+                or(sql`${credentials.name} = ${name} COLLATE NOCASE`, eq(credentials.slug, slugifyCredential(name))),
+            ),
+        )
+        .limit(2)
+        .all();
+    const [existing] = matches;
+    if (matches.length > 1 || (existing && existing.name.toLowerCase() !== name.toLowerCase() && existing.slug !== name)) {
+        return refused("Credential name is ambiguous. Rename it in the web UI or use a unique slug.");
+    }
     if (!existing) {
         const created = createStaticSecret(gateway.userId, name, secret);
         return done({ credential: created.name, stored: "created" });
@@ -651,11 +668,7 @@ async function setCredential(gateway: GatewayContext, input: z.infer<typeof newS
         return refused(`\`${existing.name}\` is an OAuth credential. It is managed by connecting its server in the web UI.`);
     }
 
-    db.update(credentials)
-        .set({ secretPayload: sealPayload({ type: "static_secret", value: secret }) })
-        .where(eq(credentials.id, existing.id))
-        .run();
-    await sessionPool.evictServersUsingCredential(existing.id);
+    await updateStoredCredential(existing, { secretValue: secret });
 
     return done({ credential: existing.name, stored: "replaced" });
 }

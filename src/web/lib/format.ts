@@ -8,7 +8,3 @@ export function formatRelativeTime(value: Date | string | null | undefined): str
     if (seconds < 30 * 86_400) return `${Math.round(seconds / 86_400)}d ago`;
     return new Date(value).toLocaleDateString();
 }
-
-export function formatAbsoluteTime(value: Date | string): string {
-    return new Date(value).toLocaleString();
-}

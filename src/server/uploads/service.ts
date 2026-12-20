@@ -4,9 +4,10 @@ import { rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { and, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
 import { recordActivity } from "../audit";
-import { sessionUser } from "../auth/session";
 import { sha256Hex } from "../crypto";
 import { db, machines, type StagedUpload, stagedUploads, users } from "../db";
+import { isUploadMimeType } from "../domain/custom-tools";
+import { truncate } from "../domain/text";
 import { env } from "../env";
 import { json, type RequestInfo } from "../request";
 
@@ -66,17 +67,14 @@ export function uploadsDir(): string {
 const tempPath = (publicId: string) => join(uploadsDir(), `.tmp_${publicId}_${randomBytes(4).toString("hex")}`);
 
 function sanitizeFilename(raw: string): string {
-    const base = (raw.split(/[/\\]/).pop() ?? "").trim();
-    const cleaned = [...base]
-        .filter((ch) => !/\p{Cc}/u.test(ch) && ch !== '"')
-        .slice(0, 200)
-        .join("");
+    const base = raw.slice(Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\")) + 1).trim();
+    const cleaned = truncate(base.replace(/[\p{Cc}"]/gu, ""), 200);
     return cleaned === "" || cleaned === "." || cleaned === ".." ? "upload.bin" : cleaned;
 }
 
 function sanitizeMimeType(raw: string | null | undefined): string {
     const candidate = (raw ?? "").trim();
-    return !candidate || candidate.length > 120 || /[\p{Cc};]/u.test(candidate) ? "application/octet-stream" : candidate;
+    return isUploadMimeType(candidate) ? candidate : "application/octet-stream";
 }
 
 /** Bytes reserved by uploads that are waiting for their file or for a tool to use it. */
@@ -193,7 +191,8 @@ export async function createWebStagedUpload(userId: number, file: File): Promise
     return { uploadId: upload.publicId };
 }
 
-async function storeWebUpload(userId: number, file: File): Promise<StagedUpload> {
+/** Stores a file picked in the web tool tester. @throws StagedUploadError */
+export async function storeWebUpload(userId: number, file: File): Promise<StagedUpload> {
     if (file.size > MAX_SINGLE_UPLOAD_BYTES) throw fileTooLarge();
 
     const now = new Date();
@@ -203,36 +202,48 @@ async function storeWebUpload(userId: number, file: File): Promise<StagedUpload>
     const temp = tempPath(publicId);
     const finalPath = join(uploadsDir(), publicId);
 
-    let written: { bytes: number; sha256: string };
-    try {
-        written = await writeStream(temp, file.stream(), MAX_SINGLE_UPLOAD_BYTES);
-        await rename(temp, finalPath);
-    } catch (error) {
-        await rm(temp, { force: true });
-        throw error instanceof StagedUploadError ? error : streamFailed(error instanceof Error ? error.message : String(error));
-    }
-
+    // Reserve before yielding to the file write so concurrent uploads count towards both quotas.
     const expiresAt = new Date(now.getTime() + UPLOAD_RETENTION_SECS * 1000);
-    return db
+    const reserved = db
         .insert(stagedUploads)
         .values({
             publicId,
-            ticketHash: null,
             userId,
-            machineId: null,
             filename: sanitizeFilename(file.name),
-            // Without parameters such as `charset`, which say nothing a tool passing the file on needs.
             mimeType: sanitizeMimeType(file.type.split(";")[0]),
-            reservedSizeBytes: written.bytes,
-            actualSizeBytes: written.bytes,
-            storagePath: finalPath,
-            sha256: written.sha256,
-            status: "uploaded",
+            reservedSizeBytes: file.size,
+            status: "reserved",
             uploadExpiresAt: expiresAt,
             expiresAt,
         })
-        .returning()
+        .returning({ id: stagedUploads.id })
         .get();
+    const ownRow = and(eq(stagedUploads.userId, userId), eq(stagedUploads.id, reserved.id));
+    receiving.add(reserved.id);
+    try {
+        const written = await writeStream(temp, file.stream(), file.size);
+        await rename(temp, finalPath);
+        const upload = db
+            .update(stagedUploads)
+            .set({
+                actualSizeBytes: written.bytes,
+                reservedSizeBytes: written.bytes,
+                storagePath: finalPath,
+                sha256: written.sha256,
+                status: "uploaded",
+            })
+            .where(ownRow)
+            .returning()
+            .get();
+        if (!upload) throw unauthorized();
+        return upload;
+    } catch (error) {
+        db.delete(stagedUploads).where(ownRow).run();
+        await Promise.all([rm(temp, { force: true }), rm(finalPath, { force: true })]);
+        throw error instanceof StagedUploadError ? error : streamFailed(error instanceof Error ? error.message : String(error));
+    } finally {
+        receiving.delete(reserved.id);
+    }
 }
 
 /**
@@ -283,7 +294,7 @@ async function receiveUpload(publicId: string, ticket: string, request: Request,
     if (!upload) throw unauthorized();
 
     const user = db.select().from(users).where(eq(users.id, upload.userId)).get();
-    if (!user) throw unauthorized();
+    if (!user || user.disabledAt) throw unauthorized();
 
     let machineName: string | null = null;
     let denied: string | null = null;
@@ -393,48 +404,6 @@ export async function handleUploadPut(request: Request, info: RequestInfo, publi
         if (error instanceof StagedUploadError) return uploadErrorResponse(error);
         console.error("Staged upload PUT failed:", error);
         return json({ error: "Internal server error" }, { status: 500 });
-    }
-}
-
-/** Handles `POST /tool-executions/uploads`: a file the signed-in user picked in the web tool tester. */
-export async function handleWebUpload(request: Request, _info: RequestInfo): Promise<Response> {
-    if (request.method !== "POST") return json({ error: "Method not allowed" }, { status: 405, headers: { allow: "POST" } });
-
-    // The session cookie authorizes this, so a form on another site must not be able to post here.
-    const origin = request.headers.get("origin");
-    if (origin !== null && origin !== new URL(env().appUrl).origin && origin !== new URL(request.url).origin) {
-        return json({ error: "Cross-site request refused." }, { status: 403 });
-    }
-
-    const user = await sessionUser(request);
-    if (!user) return json({ error: "Unauthenticated." }, { status: 401 });
-
-    // The multipart body is read into memory, so one far over the limit is refused unread.
-    if (Number(request.headers.get("content-length") ?? 0) > MAX_SINGLE_UPLOAD_BYTES + 1024 * 1024) {
-        return json({ error: "File exceeds the 50 MB upload limit." }, { status: 413 });
-    }
-
-    let file: unknown;
-    try {
-        file = (await request.formData()).get("file");
-    } catch {
-        return json({ error: "Expected a multipart form with a `file` field." }, { status: 422 });
-    }
-    if (!(file instanceof File)) return json({ error: "The file field is required." }, { status: 422 });
-
-    try {
-        const upload = await storeWebUpload(user.id, file);
-        return json(
-            { upload_id: upload.publicId, filename: upload.filename, mime_type: upload.mimeType, size_bytes: upload.actualSizeBytes ?? 0 },
-            { status: 201 },
-        );
-    } catch (error) {
-        if (error instanceof StagedUploadError && error.kind === "file_too_large") {
-            return json({ error: "File exceeds the 50 MB upload limit." }, { status: 413 });
-        }
-        if (error instanceof StagedUploadError && error.kind === "quota_exceeded") return json({ error: error.detail }, { status: 429 });
-        console.error("Web staged upload failed:", error);
-        return json({ error: "Failed to stage uploaded file." }, { status: 500 });
     }
 }
 

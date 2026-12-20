@@ -1,5 +1,8 @@
+import { and, eq, inArray } from "drizzle-orm";
+import { failureKind } from "../audit";
 import { executeCustomTool, JsToolError } from "../custom-tools/runtime";
-import type { ActivityStatus, CustomTool, TargetKind } from "../db";
+import type { ActivityStatus, CustomTool, ErrorKind, TargetKind } from "../db";
+import { db, mcpServers } from "../db";
 import {
     authorizeToolCall,
     denialMessage,
@@ -8,8 +11,9 @@ import {
     resolveEffectiveTools,
     toolInputSchema,
 } from "../domain/policy";
+import { truncate } from "../domain/text";
 import { createStagedUploadForGateway, StagedUploadError } from "../uploads/service";
-import { sessionPool, UpstreamMcpError } from "../upstream/client";
+import { callWithSummary, UpstreamMcpError } from "../upstream/client";
 import { elapsedMs, type GatewayContext, killSwitchReason, logActivity, policyInput } from "./context";
 import { callManagementTool, isManagementTool, managementToolDefinitions } from "./management";
 import { internalError, type ToolDefinition, type ToolResult } from "./protocol";
@@ -68,8 +72,7 @@ function wireTool(tool: EffectiveTool): ToolDefinition {
 }
 
 /** `tools/list`: what the policy gives this machine, project and client, plus the built-in tools that apply. */
-export function listTools(gateway: GatewayContext): ToolDefinition[] {
-    const startedAt = performance.now();
+export function offeredTools(gateway: GatewayContext): ToolDefinition[] {
     const tools: ToolDefinition[] = [];
 
     // A token locked to a project that is gone must not widen to everything on the machine.
@@ -87,6 +90,37 @@ export function listTools(gateway: GatewayContext): ToolDefinition[] {
         if (gateway.managementEnabled) tools.push(...managementToolDefinitions());
     }
 
+    return tools;
+}
+
+export function gatewayInstructions(gateway: GatewayContext): string {
+    const intro = "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.";
+    if (killSwitchReason(gateway)) return intro;
+    const groups = new Map<number, string[]>();
+    for (const tool of resolveEffectiveTools(policyInput(gateway))) {
+        if (tool.mcpServerId === null || (tool.isLocal && !gateway.viaBridge)) continue;
+        const names = groups.get(tool.mcpServerId) ?? [];
+        if (names.length < 2) names.push(tool.exposedName);
+        groups.set(tool.mcpServerId, names);
+    }
+    const lines = [intro];
+    if (groups.size) {
+        const servers = db
+            .select({ id: mcpServers.id, name: mcpServers.name, hint: mcpServers.agentHint })
+            .from(mcpServers)
+            .where(and(eq(mcpServers.userId, gateway.userId), inArray(mcpServers.id, [...groups.keys()])))
+            .orderBy(mcpServers.id)
+            .all();
+        for (const server of servers) {
+            lines.push(`${server.name} (${groups.get(server.id)!.join(", ")})${server.hint ? ` — ${server.hint}` : ""}`);
+        }
+    }
+    return truncate(lines.join("\n"), 2048);
+}
+
+export function listTools(gateway: GatewayContext): ToolDefinition[] {
+    const startedAt = performance.now();
+    const tools = offeredTools(gateway);
     logActivity(gateway, {
         mcpMethod: "tools/list",
         targetKind: "builtin",
@@ -107,6 +141,8 @@ export function listTools(gateway: GatewayContext): ToolDefinition[] {
 interface Call {
     gateway: GatewayContext;
     startedAt: number;
+    signal?: AbortSignal;
+    errorKind?: ErrorKind;
     toolName: string;
     args: Record<string, unknown> | undefined;
 }
@@ -132,6 +168,7 @@ function finish(
         mcpMethod: "tools/call",
         ...target,
         toolName: call.toolName,
+        errorKind: call.errorKind,
         status,
         requestSummary: call.args,
         responseSummary,
@@ -145,8 +182,13 @@ const refuse = (call: Call, target: CallTarget, status: ActivityStatus, reason: 
     finish(call, target, status, { error: reason }, textResult(reason, true));
 
 /** `tools/call`: checks the kill switches and the policy again, runs the tool, and records what happened. */
-export async function callTool(gateway: GatewayContext, name: string, args: Record<string, unknown> | undefined): Promise<ToolResult> {
-    const call: Call = { gateway, startedAt: performance.now(), toolName: Array.from(name).slice(0, 255).join(""), args };
+export async function callTool(
+    gateway: GatewayContext,
+    name: string,
+    args: Record<string, unknown> | undefined,
+    signal?: AbortSignal,
+): Promise<ToolResult> {
+    const call: Call = { gateway, signal, startedAt: performance.now(), toolName: truncate(name, 255), args };
 
     const stopped = killSwitchReason(gateway);
     if (stopped) return refuse(call, BUILTIN, "denied", stopped);
@@ -173,11 +215,11 @@ export async function callTool(gateway: GatewayContext, name: string, args: Reco
     }
 
     try {
-        const result = await sessionPool.callTool(resolved.connection, resolved.tool.upstreamName, args);
+        const { result, summary } = await callWithSummary(resolved.connection, gateway.userId, resolved.tool.upstreamName, args, signal);
         const isError = result.isError ?? false;
-        const bytes = Buffer.byteLength(JSON.stringify(result.content ?? []));
-        return finish(call, target, isError ? "error" : "ok", { is_error: isError, bytes }, result);
+        return finish(call, target, isError ? "error" : "ok", summary, result);
     } catch (error) {
+        call.errorKind = failureKind(error);
         return refuse(call, target, "error", failureText(error, UpstreamMcpError, "upstream tool call"));
     }
 }
@@ -196,10 +238,11 @@ function failureText(
 async function runCustomTool(call: Call, tool: CustomTool): Promise<ToolResult> {
     const target: CallTarget = { targetKind: "custom_tool", serverSlug: "custom", customToolId: tool.id };
     try {
-        const execution = await executeCustomTool(tool, call.args ?? {});
-        const text = typeof execution.value === "string" ? execution.value : pretty(execution.value);
+        const execution = await executeCustomTool(tool, call.args ?? {}, call.signal);
+        const text = execution.text;
         return finish(call, target, "ok", { bytes: Buffer.byteLength(text) }, textResult(text, false), execution.consoleOutput);
     } catch (error) {
+        call.errorKind = failureKind(error);
         return refuse(call, target, "error", failureText(error, JsToolError, "custom tool call"));
     }
 }

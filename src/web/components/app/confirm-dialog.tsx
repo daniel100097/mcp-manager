@@ -8,7 +8,6 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { buttonVariants } from "@/components/ui/button";
 
 /** Asks before something destructive happens. */
 export function ConfirmDialog({
@@ -38,7 +37,7 @@ export function ConfirmDialog({
                 <AlertDialogFooter>
                     <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
                     <AlertDialogAction
-                        className={buttonVariants({ variant: "destructive" })}
+                        variant="destructive"
                         disabled={pending}
                         onClick={(event) => {
                             // The caller closes the dialog once its request has finished.

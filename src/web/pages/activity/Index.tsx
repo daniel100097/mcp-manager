@@ -1,9 +1,17 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Download } from "lucide-react";
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router";
-import { formatAgent, formatServer, formatSource, formatTimeOfDay, groupByDay, KNOWN_AGENTS } from "@/components/app/activity-format";
+import { Link, useLocation, useSearchParams } from "react-router";
+import {
+    ERROR_LABELS,
+    formatAgent,
+    formatServer,
+    formatSource,
+    formatTimeOfDay,
+    groupByDay,
+    KNOWN_AGENTS,
+} from "@/components/app/activity-format";
 import { PageHeader } from "@/components/app/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatRelativeTime } from "@/lib/format";
-import { useTRPC } from "@/lib/trpc";
+import { errorMessage, useTRPC } from "@/lib/trpc";
 import type { AppRouter } from "../../../server/router";
 
 type ActivityList = inferRouterOutputs<AppRouter>["activity"]["list"];
@@ -24,11 +32,19 @@ interface Option {
     label: string;
 }
 
-/** The query string parameters that narrow the list. `limit` only says how much of it to show. */
-const FILTER_PARAMS = ["days", "status", "agent", "machine_id", "source", "project_id", "server", "tool"] as const;
-const SECONDARY_FILTER_PARAMS = ["source", "project_id", "server", "tool"] as const;
+const SECONDARY_FILTER_PARAMS = ["source", "project_id", "server", "tool", "tokenId", "errorKind", "from", "to"] as const;
+const FILTER_PARAMS = ["days", "status", "agent", "machine_id", "method", ...SECONDARY_FILTER_PARAMS] as const;
 
-const MAX_LIMIT = 500;
+const METHOD_OPTIONS: Option[] = [
+    { value: "tools/call", label: "Tool calls" },
+    { value: "tools/list", label: "Tool listings" },
+    { value: "prompts/get", label: "Prompt requests" },
+    { value: "prompts/list", label: "Prompt listings" },
+    { value: "resources/read", label: "Resource reads" },
+    { value: "resources/list", label: "Resource listings" },
+    { value: "resources/templates/list", label: "Resource template listings" },
+    { value: "upload_put", label: "File uploads" },
+];
 
 const DAY_OPTIONS: Option[] = [
     { value: "1", label: "Last 24 hours" },
@@ -59,9 +75,24 @@ const ROW_GRID = "md:grid-cols-[72px_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.2f
 
 const toOptions = (labels: Record<string, string>): Option[] => Object.entries(labels).map(([value, label]) => ({ value, label }));
 
-function numberParam(value: string | null): number | null {
-    const parsed = value ? Number.parseInt(value, 10) : Number.NaN;
-    return Number.isNaN(parsed) ? null : parsed;
+function numberParam(value: string): number | null {
+    const parsed = Number(value);
+    return value && Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/** Interpret the two ends of a date range in the same time zone as the day headings. */
+function dateParam(value: string, endOfDay = false): Date | null {
+    if (!value) return null;
+    const date = new Date(`${value}T${endOfDay ? "23:59:59.999" : "00:00:00"}`);
+    return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function exportUrl(filters: Record<string, string | number | Date | null>, format: "csv" | "ndjson"): string {
+    const params = new URLSearchParams({ format });
+    for (const [key, value] of Object.entries(filters)) {
+        if (value !== null && value !== "") params.set(key, value instanceof Date ? value.toISOString() : String(value));
+    }
+    return `/activity/export?${params}`;
 }
 
 /** A filter with an "all" choice. The empty value means no filter. */
@@ -110,10 +141,11 @@ function StatusBadge({ status }: { status: ActivityEntry["status"] }) {
 
 function ActivityRow({ log, serverNames }: { log: ActivityEntry; serverNames: Record<string, string> }) {
     const serverLabel = formatServer(log.serverSlug, serverNames);
+    const { search } = useLocation();
 
     return (
         <Link
-            to={`/activity/${log.id}`}
+            to={`/activity/${log.id}${search}`}
             className={`grid grid-cols-1 items-center gap-y-1.5 px-6 py-3 transition-colors hover:bg-accent/50 ${ROW_GRID}`}
         >
             <span title={formatRelativeTime(log.createdAt)} className="text-xs text-muted-foreground tabular-nums">
@@ -122,9 +154,10 @@ function ActivityRow({ log, serverNames }: { log: ActivityEntry; serverNames: Re
 
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <StatusBadge status={log.status} />
+                {log.errorKind && <Badge variant="outline">{ERROR_LABELS[log.errorKind]}</Badge>}
                 <span className="truncate font-mono text-sm font-medium">{log.toolName ?? log.mcpMethod}</span>
                 {serverLabel && <Badge variant="secondary">{serverLabel}</Badge>}
-                {log.mcpMethod !== "tools/call" && <Badge variant="secondary">{log.mcpMethod}</Badge>}
+                {log.toolName && log.mcpMethod !== "tools/call" && <Badge variant="secondary">{log.mcpMethod}</Badge>}
                 {log.source !== "gateway" && <span className="text-xs text-muted-foreground">{formatSource(log.source)}</span>}
             </div>
 
@@ -139,9 +172,10 @@ function ActivityRow({ log, serverNames }: { log: ActivityEntry; serverNames: Re
     );
 }
 
-function Events({ data, onLoadMore }: { data: ActivityList; onLoadMore: () => void }) {
-    const { logs, hasMore, limit } = data;
-    const serverNames = Object.fromEntries(data.servers.map((server) => [server.slug, server.name]));
+function Events({ pages, loading, onLoadMore }: { pages: ActivityList[]; loading: boolean; onLoadMore: () => void }) {
+    const logs = pages.flatMap((page) => page.logs);
+    const hasMore = pages.at(-1)?.hasMore;
+    const serverNames = Object.fromEntries(pages[0]!.servers.map((server) => [server.slug, server.name]));
 
     return (
         <Card className="gap-0 pb-0">
@@ -180,10 +214,10 @@ function Events({ data, onLoadMore }: { data: ActivityList; onLoadMore: () => vo
                         </div>
                     ))}
 
-                    {hasMore && limit < MAX_LIMIT && (
+                    {hasMore && (
                         <div className="flex justify-center border-t px-6 py-3.5">
-                            <Button size="sm" variant="outline" onClick={onLoadMore}>
-                                Load more
+                            <Button size="sm" variant="outline" disabled={loading} onClick={onLoadMore}>
+                                {loading ? "Loading…" : "Load more"}
                             </Button>
                         </div>
                     )}
@@ -198,51 +232,60 @@ export function ActivityIndex() {
     const [searchParams, setSearchParams] = useSearchParams();
     const param = (name: string) => searchParams.get(name) ?? "";
 
-    const activity = useQuery(
-        trpc.activity.list.queryOptions(
-            {
-                source: param("source") || null,
-                status: param("status") || null,
-                agent: param("agent") || null,
-                machineId: numberParam(searchParams.get("machine_id")),
-                projectId: numberParam(searchParams.get("project_id")),
-                server: param("server") || null,
-                tool: param("tool") || null,
-                days: numberParam(searchParams.get("days")),
-                limit: numberParam(searchParams.get("limit")),
-            },
-            { placeholderData: keepPreviousData },
-        ),
+    const method = param("method") === "all" ? "" : param("method") || "tools/call";
+    const filters = {
+        source: param("source") || null,
+        status: param("status") || null,
+        errorKind: param("errorKind") || null,
+        agent: param("agent") || null,
+        machineId: numberParam(param("machine_id")),
+        projectId: numberParam(param("project_id")),
+        tokenId: numberParam(param("tokenId")),
+        server: param("server") || null,
+        tool: param("tool") || null,
+        days: numberParam(param("days")),
+        from: dateParam(param("from")),
+        to: dateParam(param("to"), true),
+        method,
+    };
+    const activity = useInfiniteQuery(
+        trpc.activity.list.infiniteQueryOptions(filters, {
+            getNextPageParam: (page) => page.nextCursor,
+            placeholderData: keepPreviousData,
+        }),
     );
+    const first = activity.data?.pages[0];
 
     const hasFilters = FILTER_PARAMS.some((name) => searchParams.has(name));
     const [moreFiltersOpen, setMoreFiltersOpen] = useState(() => SECONDARY_FILTER_PARAMS.some((name) => searchParams.has(name)));
 
-    // Changing a filter starts again from the newest events: the next list is as long as the default.
     const setFilter = (name: (typeof FILTER_PARAMS)[number], value: string) => {
         const next = new URLSearchParams(searchParams);
-        if (value) next.set(name, value);
+        if (name === "method" && !value) next.set(name, "all");
+        else if (value && !(name === "method" && value === "tools/call")) next.set(name, value);
         else next.delete(name);
+        if (name === "days") {
+            next.delete("from");
+            next.delete("to");
+        } else if (name === "from" || name === "to") next.delete("days");
         next.delete("limit");
         setSearchParams(next, { replace: true, preventScrollReset: true });
     };
 
-    const loadMore = () => {
-        const next = new URLSearchParams(searchParams);
-        next.set("limit", String(Math.min(MAX_LIMIT, (activity.data?.limit ?? 100) + 100)));
-        setSearchParams(next, { replace: true, preventScrollReset: true });
-    };
-
-    const machines = activity.data?.machines ?? [];
+    const machines = first?.machines ?? [];
     const machineNames = new Map(machines.map((machine) => [machine.id, machine.name]));
-    const projectOptions = (activity.data?.projects ?? []).map((project) => {
+    const projectOptions = (first?.projects ?? []).map((project) => {
         const machineName = machineNames.get(project.machineId);
         return { value: String(project.id), label: machineName ? `${project.name} on ${machineName}` : project.name };
     });
     const serverOptions = [
-        ...(activity.data?.servers ?? []).map((server) => ({ value: server.slug, label: server.name })),
+        ...(first?.servers ?? []).map((server) => ({ value: server.slug, label: server.name })),
         { value: "custom", label: "Custom tools" },
     ];
+    const tokenOptions = (first?.tokens ?? []).map((token) => ({
+        value: String(token.id),
+        label: `${token.name} · ${machineNames.get(token.machineId) ?? "Machine"}${token.revokedAt ? " (revoked)" : ""}`,
+    }));
     const agent = param("agent");
     const agentOptions =
         agent && !AGENT_OPTIONS.some((option) => option.value === agent)
@@ -251,14 +294,32 @@ export function ActivityIndex() {
 
     return (
         <>
-            <PageHeader title="Activity" subtitle="Complete audit trail of every MCP gateway call, denial, and Tool Tester run." />
+            <PageHeader
+                title="Activity"
+                subtitle="Review tool calls, gateway requests and denials. Downloads include all matching event summaries."
+                actions={(["csv", "ndjson"] as const).map((format) => (
+                    <Button key={format} asChild size="sm" variant="outline">
+                        <a href={exportUrl(filters, format)} download>
+                            <Download className="size-3.5" />
+                            {format.toUpperCase()}
+                        </a>
+                    </Button>
+                ))}
+            />
 
             <Card className="py-4">
                 <CardContent className="flex flex-col gap-3 px-4">
-                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1fr_auto] lg:items-center">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto] xl:items-center">
+                        <FilterSelect
+                            label="Filter by method"
+                            allLabel="All methods"
+                            value={method}
+                            options={METHOD_OPTIONS}
+                            onChange={(value) => setFilter("method", value)}
+                        />
                         <FilterSelect
                             label="Filter by time window"
-                            allLabel="Any time"
+                            allLabel={filters.from || filters.to ? "Custom dates" : "Any time"}
                             value={param("days")}
                             options={DAY_OPTIONS}
                             onChange={(value) => setFilter("days", value)}
@@ -286,7 +347,7 @@ export function ActivityIndex() {
                         />
                         {hasFilters && (
                             <Button variant="ghost" onClick={() => setSearchParams({}, { replace: true })}>
-                                Clear filters
+                                Reset filters
                             </Button>
                         )}
                     </div>
@@ -332,13 +393,52 @@ export function ActivityIndex() {
                                     if (event.key === "Enter") event.currentTarget.blur();
                                 }}
                             />
+                            <FilterSelect
+                                label="Filter by token"
+                                allLabel="All tokens"
+                                value={param("tokenId")}
+                                options={tokenOptions}
+                                onChange={(value) => setFilter("tokenId", value)}
+                            />
+                            <FilterSelect
+                                label="Filter by failure type"
+                                allLabel="All failure types"
+                                value={param("errorKind")}
+                                options={toOptions(ERROR_LABELS)}
+                                onChange={(value) => setFilter("errorKind", value)}
+                            />
+                            {(["from", "to"] as const).map((field) => (
+                                <label
+                                    key={field}
+                                    htmlFor={`activity-${field}`}
+                                    className="flex items-center gap-2 text-sm text-muted-foreground"
+                                >
+                                    {field === "from" ? "From" : "To"}
+                                    <Input
+                                        id={`activity-${field}`}
+                                        type="date"
+                                        value={param(field)}
+                                        min={field === "to" ? param("from") : undefined}
+                                        max={field === "from" ? param("to") : undefined}
+                                        onChange={(event) => setFilter(field, event.target.value)}
+                                    />
+                                </label>
+                            ))}
                         </CollapsibleContent>
                     </Collapsible>
                 </CardContent>
             </Card>
 
+            {activity.error && (
+                <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
+                    {errorMessage(activity.error)}
+                    <Button variant="outline" size="sm" onClick={() => activity.refetch()}>
+                        Retry
+                    </Button>
+                </div>
+            )}
             {activity.data ? (
-                <Events data={activity.data} onLoadMore={loadMore} />
+                <Events pages={activity.data.pages} loading={activity.isFetching} onLoadMore={() => activity.fetchNextPage()} />
             ) : (
                 activity.isPending && <Skeleton className="h-96 rounded-xl" />
             )}

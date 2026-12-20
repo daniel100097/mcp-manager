@@ -1,3 +1,5 @@
+<img src="src/web/favicon.svg" width="64" height="64" alt="mcp-manager logo">
+
 # mcp-manager
 
 A self-hosted gateway that gives every coding agent you use (Claude Code, Codex, Cursor, OpenCode, …) one MCP
@@ -124,15 +126,17 @@ per-agent filters or tool overrides, apply Rust migrations to a backup copy firs
 The v0.14.0 bridge continues to work with the migrated gateway. After startup, sign in again and check your
 machines, projects and a representative tool call. Reconnect
 any OAuth provider that lacks refresh metadata or rejects the old grant. Sessions, pending authorization flows,
-temporary uploads, caches and queued jobs stay behind. Re-run any pending tool syncs. To roll back, stop Bun
+temporary uploads, caches and queued jobs stay behind. Pending remote syncs resume on startup. To roll back, stop Bun
 and restart the previous Rust release with its original database and key. Later Bun writes are separate.
 
 ### Upgrading an existing Bun installation
 
-Stop the service and back up the SQLite database and `APP_KEY` before updating the Docker image. Start the new container
-with the same database path and key. Drizzle applies the embedded migrations on startup. The upgrade keeps existing
-passwords, SSO links, projects, credentials, and machine tokens. Everyone must sign in to the web UI again because
-the session cookie format changed. Rollback requires restoring the backup.
+Run `docker compose exec -T mcp-manager bun main.js backup` to take a live SQLite snapshot. Keep the matching
+`APP_KEY` separately. Automatic pre-migration snapshots also protect the last three upgrades. See
+[Operations](docs/operations.md) for rollback, account recovery and disabling or deleting accounts.
+
+Start the new container with the original database path and key. Restart existing bridges to populate the new
+per-machine tool lists, and reload browser tabs before using the tool tester. Existing tokens keep their locks.
 
 ### Configuration
 
@@ -146,14 +150,19 @@ the session cookie format changed. Rollback requires restoring the backup.
 | `ALLOW_REGISTRATION` | `true` | Set to `false` to stop single sign-on from creating new accounts. |
 | `ALLOWED_REGISTRATION_DOMAINS` | empty | Comma-separated email domains allowed to sign up. |
 | `ALLOW_PRIVATE_UPSTREAM_URLS` | `false` | Allow MCP servers on private or LAN addresses (homelab). |
-| `AUDIT_LOG_RETENTION_DAYS` | `90` | How long activity is kept. |
+| `AUDIT_LOG_RETENTION_DAYS` | `90` | Days to keep activity, from 1 to 36500. |
+| `TOOL_SYNC_INTERVAL_HOURS` | `24` | Refresh assigned remote servers after this many hours. Zero disables recurring refresh. |
 | `TRUSTED_PROXY_HOPS` | `0` | Number of reverse proxies in front, so client IPs are recorded correctly. |
 | `MCP_REQUIRE_2026` | `false` | Only accept agents that speak the 2026-07-28 MCP protocol version. |
+
+Settings are checked at start. An invalid value stops the server with a message that names the variable. Switches
+accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`; `APP_URL` must be an HTTP or HTTPS origin without a path, query, credentials or fragment. An empty
+value counts as unset.
 
 ## Getting started
 
 1. **Add a machine** under *Machines*, then issue a **token** for it. Tokens are masked; click **Show** or **Copy** to
-   see one. A token can be locked to an agent, or to one project on that machine.
+   see one. Set an expiry, bind it to an agent or project, or rotate it with an optional grace period.
 2. **Add MCP servers** under *MCP Servers → Add MCP server*. For a server that needs a key, paste the secret straight
    into the form. It is stored as an encrypted credential with the server, and you can pick a stored credential
    instead. OAuth servers are connected from the server page after adding.
@@ -194,14 +203,30 @@ If a project key is unknown on a machine, the project is created there on first 
 machine with *Auto-discover project keys*. You can also create projects yourself under *Projects*; pick the machine
 they belong to.
 
+The bridge strips inherited `MCP_MANAGER_*` variables before launching local servers. Other environment
+variables and the server's own explicit settings are passed through. Use `--version` to identify a binary and
+`--check --agent codex` to check a connection. The check starts assigned local servers. Updated bridges check
+for tool changes every 30 seconds and notify connected agents. Older gateways work without periodic checks.
+
+### Controlling what agents see
+
+Under **MCP Servers → Agent access**, add a short instruction for assigned agents. Enable prompts and
+resources separately for trusted servers. Reconnect agents to negotiate new capabilities. Enable review to
+hold changed definitions on remote, linked and supervised local servers. Compare the old and new metadata
+before approving. Each machine has its own local definitions. Disable a tool while investigating its behavior.
+
+**Activity** supports paging, date ranges, method, token and failure filters, and CSV and NDJSON downloads.
+Failed remote tools can log a sanitized error excerpt. Avoid including private information in error messages.
+
 ## Rate limits and custom tool execution
 
 The gateway and bridge share 120 requests per minute per machine token. Project auto-discovery allows 30 new
 projects per hour per machine. Limits use `rate-limiter-flexible` in memory and reset on process restart.
 
-Each custom tool runs in a fresh QuickJS sandbox inside a Bun worker. The HTTP server can answer other requests
-during execution. The worker runs inside the server container. The server allows four concurrent runs per user and sixteen
-in total. Each run has a 1–30 second deadline, a configurable memory limit, and a 128 KiB QuickJS stack.
+Each custom tool runs in a fresh QuickJS sandbox in a separate Bun process inside the server container.
+The server stops the process at the deadline, even when a native operation hangs. Tool runs and schema checks
+share four slots per user and sixteen in total. Each run has a 1–30 second deadline, a configurable memory limit,
+and a 128 KiB QuickJS stack. See the [custom tool reference](docs/custom-tools.md) for examples and all limits.
 
 ## Tool names
 
@@ -265,7 +290,7 @@ MCPM_BRIDGE_BINARY=dist/mcp-manager-bridge MCPM_TEST_IMAGE=mcp-manager:local bun
 After editing the Drizzle schema, run `bunx drizzle-kit generate --name <description>` and review the SQL under
 `src/server/db/migrations`. Rebuild the server image to include the new journal and migration files.
 
-See [`docs/SPEC.md`](docs/SPEC.md) for the original Rust design and the shared product requirements.
+See [Architecture](docs/ARCHITECTURE.md) for the Bun data model, wire contracts, security controls and limits.
 [`AGENTS.md`](AGENTS.md) describes the layout of the code and its conventions.
 
 ## License

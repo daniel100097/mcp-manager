@@ -7,7 +7,7 @@ import { db, type LocalServerConfig, type McpServer, mcpServers, mcpTools } from
 import { createStaticSecret } from "../src/server/domain/credentials";
 import { handleApiRequest } from "../src/server/http";
 import { ECHO_SERVER, eventually, textOf } from "./helpers.bridge";
-import { activity, assign, createLocalServer, type Device, device } from "./helpers.gateway";
+import { activity, assign, createLocalServer, createServer, createTool, type Device, device } from "./helpers.gateway";
 
 /**
  * The bridge against the application itself, served on a loopback port so the bridge reaches it the way it
@@ -54,6 +54,59 @@ function assignLocalServer(to: Device, slug: string, command: string, config: Pa
 }
 
 const reloaded = (server: McpServer) => db.select().from(mcpServers).where(eq(mcpServers.id, server.id)).get()!;
+
+test("the first and later bridge handshakes include only hints for enabled supervised tools, once", async () => {
+    const laptop = await device();
+    const server = assignLocalServer(laptop, "echo", process.execPath, { env: { ECHO_INSTRUCTIONS: "Untrusted child instructions." } });
+    db.update(mcpServers).set({ agentHint: "Owner-approved guidance." }).where(eq(mcpServers.id, server.id)).run();
+    createLocalServer(laptop.user, { agentHint: "Unassigned." });
+
+    for (const enabled of [true, true, false]) {
+        if (!enabled) db.update(mcpTools).set({ isEnabled: false }).where(eq(mcpTools.mcpServerId, server.id)).run();
+        const bridge = await connect(laptop);
+        const instructions = bridge.instructions(await bridge.start());
+        expect(instructions.split("Owner-approved guidance.").length - 1).toBe(enabled ? 1 : 0);
+        expect(instructions).not.toContain("Untrusted child instructions.");
+        expect(instructions).not.toContain("Unassigned.");
+        await bridge.shutdown();
+    }
+});
+
+test("the bridge uses the resolved identity, scoped hints and catalog switches from the app", async () => {
+    const laptop = await device({ agent: "locked" });
+    const wiki = createServer(laptop.user, { name: "Wiki", agentHint: "Read the handbook." });
+    createTool(wiki, "search");
+    assign(wiki, laptop.machine);
+    const privateServer = assignLocalServer(laptop, "vault", process.execPath, {
+        localOnly: true,
+        env: { ECHO_CATALOG: "notes://vault" },
+    });
+    db.update(mcpServers).set({ agentHint: "Private notes.", offerPrompts: true }).where(eq(mcpServers.id, privateServer.id)).run();
+
+    const options = parseOptions(
+        ["--url", `http://127.0.0.1:${app.port}`, "--token", laptop.authorization.slice(7), "--agent", "ignored"],
+        () => undefined,
+    );
+    const remote = await Remote.connect(options);
+    const bridge = new Bridge(remote);
+    bridges.push(bridge);
+    expect(await remote.identity()).toEqual({ machine: laptop.machine.name, agent: "locked", project: null });
+    const initial = await remote.revision();
+    expect(initial).toBeString();
+    const instructions = bridge.instructions(await bridge.start());
+    expect(instructions).toContain("Read the handbook.");
+    expect(instructions).toContain("Local only — Echo (vault): Private notes.");
+    const signal = AbortSignal.timeout(4000);
+    const before = await bridge.catalog(signal);
+    expect((await before.listPrompts()).prompts).toEqual([{ name: "vault__guide" }]);
+    expect((await before.listResources()).resources).toEqual([]);
+    db.update(mcpServers).set({ offerResources: true, offerPrompts: false }).where(eq(mcpServers.id, privateServer.id)).run();
+    expect(await remote.revision()).not.toBe(initial);
+    const after = await bridge.catalog(signal);
+    expect((await after.listPrompts()).prompts).toEqual([]);
+    expect((await after.listResources()).resources).toEqual([{ name: "Notes", uri: "notes://vault" }]);
+    expect(JSON.stringify(activity())).not.toContain("notes://vault");
+});
 
 test("bridge runs assigned local servers under the application's policy and audit", async () => {
     const laptop = await device();

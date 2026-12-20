@@ -10,6 +10,7 @@ import { setEnv } from "../src/server/env";
 import { resetGatewayLimits } from "../src/server/gateway/context";
 import { handleApiRequest } from "../src/server/http";
 import { sessionPool, UpstreamMcpError } from "../src/server/upstream/client";
+import { saveListedTools } from "../src/server/upstream/sync";
 import { createMachine, createProject, createUser } from "./helpers";
 import {
     activity,
@@ -314,7 +315,8 @@ test("clients of every supported protocol version are served, and no others", as
             protocolVersion: answered,
             capabilities: { tools: {} },
             serverInfo: { name: "mcp-manager", version: appVersion },
-            instructions: "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.",
+            instructions:
+                "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.\nYouTrack (yt__get_issue)",
         });
     }
     // A modern version header cannot accompany a legacy handshake.
@@ -368,7 +370,8 @@ test("2026-07-28 clients name their version and capabilities with every request"
         resultType: "complete",
         supportedVersions: ["2026-07-28"],
         capabilities: { tools: {} },
-        instructions: "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.",
+        instructions:
+            "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.\nYouTrack (yt__get_issue)",
         ttlMs: 0,
         cacheScope: "private",
         _meta: { "io.modelcontextprotocol/serverInfo": { name: "mcp-manager", version: appVersion } },
@@ -550,6 +553,8 @@ test("a shared server is called through its owner's server while the owner offer
 
 test("tool definitions reach agents under their gateway name, and local tools only through the bridge", async () => {
     const laptop = await device();
+    const local = createLocalServer(laptop.user, { slug: "notes" });
+    saveListedTools(local, [{ name: "search_notes", inputSchema: { type: "object" }, _meta: { kept: true } }], null, laptop.machine.id);
     const remote = createServer(laptop.user, { slug: "pw" });
     createTool(remote, "browser.navigate", {
         exposedName: "pw__browser_navigate",
@@ -567,8 +572,6 @@ test("tool definitions reach agents under their gateway name, and local tools on
     createTool(remote, "list_tabs", {
         rawDefinition: { name: "list_tabs", inputSchema: { type: "object" }, outputSchema: { type: "array", items: { type: "string" } } },
     });
-    const local = createLocalServer(laptop.user, { slug: "notes" });
-    createTool(local, "search_notes", { rawDefinition: { name: "search_notes", inputSchema: { type: "object" }, _meta: { kept: true } } });
     assign(remote, laptop.machine);
     assign(local, laptop.machine);
     const upstreamCalls = stubUpstreamCalls();

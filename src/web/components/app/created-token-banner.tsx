@@ -1,7 +1,7 @@
 import type { inferRouterOutputs } from "@trpc/server";
 import { KeyRound, X } from "lucide-react";
 import { useId, useState } from "react";
-import { type ConnectMode, ConnectSnippets } from "@/components/app/connect-snippets";
+import { AgentPicker, type ConnectMode, ConnectSnippets } from "@/components/app/connect-snippets";
 import { CopyButton } from "@/components/app/copy-button";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -20,14 +20,19 @@ export function CreatedTokenBanner({
     created,
     mcpUrl,
     mode = "remote",
+    agent,
+    projectKey,
     onDismiss,
 }: {
     created: CreatedToken | null;
     mcpUrl: string;
     mode?: ConnectMode;
+    agent?: string;
+    projectKey?: string;
     onDismiss: () => void;
 }) {
     const [inlineToken, setInlineToken] = useState(false);
+    const [chosenAgent, setChosenAgent] = useState("claude-code");
     const inlineId = useId();
 
     if (!created) return null;
@@ -39,7 +44,9 @@ export function CreatedTokenBanner({
                     <KeyRound className="size-4 shrink-0 text-blue-600 dark:text-blue-400" />
                     <span className="min-w-0 break-words">New token created: {created.name}</span>
                 </CardTitle>
-                <CardDescription>Machine: {created.machineName}. The token also stays visible in the token list.</CardDescription>
+                <CardDescription>
+                    {created.machineName} · {created.expiresAt ? `Expires ${created.expiresAt.toLocaleString()}` : "Never expires"}
+                </CardDescription>
                 <CardAction>
                     <Button type="button" variant="ghost" size="icon-sm" aria-label="Dismiss" onClick={onDismiss}>
                         <X />
@@ -62,10 +69,11 @@ export function CreatedTokenBanner({
                     </div>
                 </div>
 
+                {!created.boundAgentSlug && !agent && <AgentPicker value={chosenAgent} onChange={setChosenAgent} />}
                 <ConnectSnippets
                     mcpUrl={mcpUrl}
-                    agent={created.boundAgentSlug ?? "claude-code"}
-                    projectKey={created.boundProjectKey}
+                    agent={created.boundAgentSlug ?? agent ?? chosenAgent}
+                    projectKey={created.boundProjectKey ?? projectKey}
                     plaintextToken={created.plaintext}
                     useEnvVar={!inlineToken}
                     mode={mode}

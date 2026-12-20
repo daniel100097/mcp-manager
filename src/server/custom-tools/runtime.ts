@@ -4,7 +4,16 @@ import { staticSecretValue } from "../domain/credentials";
 import { extractUploadFields } from "../domain/custom-tools";
 import { env } from "../env";
 import { markUploadsConsumed, resolveUploadsForUser } from "../uploads/service";
-import { configError, JsToolError, type JsToolExecutionResult, type SandboxJob, type SandboxMessage, timeoutError } from "./job";
+import {
+    configError,
+    JsToolError,
+    type JsToolExecutionResult,
+    type SandboxJob,
+    type SandboxMessage,
+    type SchemaJob,
+    type SerializedResult,
+    timeoutError,
+} from "./job";
 
 export { JsToolError, type JsToolErrorKind, type JsToolExecutionResult } from "./job";
 
@@ -87,11 +96,81 @@ function credentialsFor(tool: CustomTool): SandboxJob["secrets"] {
     return secrets;
 }
 
-/** One isolated Bun worker per invocation. QuickJS is still the boundary for untrusted code. */
-export async function executeCustomTool(tool: CustomTool, args: Record<string, unknown>): Promise<JsToolExecutionResult> {
+const children = new Set<Bun.Subprocess>();
+process.on("exit", () => {
+    for (const child of children) child.kill("SIGKILL");
+});
+
+const workerFailed = () => new JsToolError("internal", "Custom tool worker failed");
+const cancelled = () => new JsToolError("cancelled", "Custom tool execution cancelled");
+
+/** QuickJS cannot interrupt some native calls. Kill the process and wait for it before returning its slot. */
+async function runJob(job: SandboxJob | SchemaJob, signal?: AbortSignal, consumed?: Set<string>): Promise<SerializedResult | null> {
+    if (signal?.aborted) throw cancelled();
+    const { promise, resolve, reject } = Promise.withResolvers<SerializedResult | null>();
+    const target = Bun.resolveSync("./sandbox-worker.js", import.meta.dir);
+    const child = Bun.spawn([process.execPath, "--smol", "--no-env-file", target], {
+        env: {},
+        stdio: ["ignore", "ignore", "ignore"],
+        ipc(message: SandboxMessage) {
+            switch (message.type) {
+                case "consumed":
+                    if ("uploads" in job) for (const id of message.ids) if (job.uploads.has(id)) consumed?.add(id);
+                    break;
+                case "error":
+                    reject(new JsToolError(message.kind, message.message));
+                    break;
+                case "result":
+                    resolve(message.result);
+                    break;
+                case "validated":
+                    resolve(null);
+                    break;
+            }
+        },
+        onDisconnect: () => reject(workerFailed()),
+    });
+    children.add(child);
+    const timer = setTimeout(() => reject(timeoutError(job.timeoutMs)), job.timeoutMs + 250);
+    const abort = () => reject(cancelled());
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+        try {
+            child.send(job);
+        } catch {
+            reject(workerFailed());
+        }
+        return await promise;
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        child.kill("SIGKILL");
+        await child.exited;
+        children.delete(child);
+    }
+}
+
+/** Compiling a schema and checking its regular expressions can both block the event loop. */
+export async function checkSchema(
+    userId: number,
+    inputSchema: Record<string, unknown>,
+    args?: Record<string, unknown>,
+    signal?: AbortSignal,
+): Promise<void> {
+    const release = acquireSlot(userId);
+    try {
+        await runJob({ inputSchema, args, timeoutMs: 2000 }, signal);
+    } finally {
+        release();
+    }
+}
+
+export async function executeCustomTool(
+    tool: CustomTool,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+): Promise<JsToolExecutionResult> {
     const release = acquireSlot(tool.userId);
-    let worker: Worker | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const consumed = new Set<string>();
     try {
         const job: SandboxJob = {
@@ -106,27 +185,16 @@ export async function executeCustomTool(tool: CustomTool, args: Record<string, u
             memoryLimitMb: Math.min(Math.max(tool.memoryLimitMb, 4), 64),
             allowLoopback: loopbackFetchForTests && process.env.NODE_ENV === "test" && env().allowPrivateUpstreamUrls,
         };
-        const target = new URL("./sandbox-worker.js", import.meta.url);
-        const child = new Worker(target, { smol: true });
-        worker = child;
-        return await new Promise<JsToolExecutionResult>((resolve, reject) => {
-            // Interrupt normally inside QuickJS first. A blocked host callback must also have a hard stop.
-            timer = setTimeout(() => reject(timeoutError(job.timeoutMs)), job.timeoutMs + 250);
-            child.onmessage = ({ data }: MessageEvent<SandboxMessage>) => {
-                if (data.type === "consumed") {
-                    for (const id of data.ids) if (job.uploads.has(id)) consumed.add(id);
-                } else if (data.type === "error") reject(new JsToolError(data.kind, data.message));
-                else resolve(data.result);
-            };
-            child.onerror = (event) => {
-                event.preventDefault();
-                reject(new JsToolError("internal", "Custom tool worker failed"));
-            };
-            child.postMessage(job);
-        });
+        const result = await runJob(job, signal, consumed);
+        if (!result) throw workerFailed();
+        const value: unknown = JSON.parse(result.json);
+        return {
+            value,
+            text: typeof value === "string" ? value : result.json,
+            consoleOutput: result.consoleOutput,
+            durationMs: result.durationMs,
+        };
     } finally {
-        clearTimeout(timer);
-        worker?.terminate();
         release();
         if (consumed.size) markUploadsConsumed(tool.userId, [...consumed]);
     }

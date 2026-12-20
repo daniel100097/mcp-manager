@@ -1,6 +1,6 @@
 import type { ResolvedUploadFile } from "../uploads/service";
 
-export type JsToolErrorKind = "invalid_arguments" | "config_error" | "concurrency_limit" | "timeout" | "runtime" | "internal";
+export type JsToolErrorKind = "invalid_arguments" | "config_error" | "concurrency_limit" | "timeout" | "cancelled" | "runtime" | "internal";
 
 export class JsToolError extends Error {
     constructor(
@@ -11,28 +11,38 @@ export class JsToolError extends Error {
     }
 }
 
-export interface JsToolExecutionResult {
-    value: unknown;
+export interface SerializedResult {
+    json: string;
     consoleOutput: string | null;
     durationMs: number;
 }
 
-export interface SandboxJob {
+export interface JsToolExecutionResult extends Omit<SerializedResult, "json"> {
+    value: unknown;
+    text: string;
+}
+
+export interface SchemaJob {
+    inputSchema: Record<string, unknown>;
+    args?: Record<string, unknown>;
+    timeoutMs: number;
+}
+
+export interface SandboxJob extends SchemaJob {
     code: string;
     args: Record<string, unknown>;
-    inputSchema: Record<string, unknown>;
     allowedHosts: string[];
     secrets: Map<string, { plaintext: string; allowedHosts: string[] }>;
     uploads: Map<string, ResolvedUploadFile>;
     allowLoopback: boolean;
     memoryLimitMb: number;
-    timeoutMs: number;
     started: number;
 }
 
 export type SandboxMessage =
     | { type: "consumed"; ids: string[] }
-    | { type: "result"; result: JsToolExecutionResult }
+    | { type: "result"; result: SerializedResult }
+    | { type: "validated" }
     | { type: "error"; kind: JsToolErrorKind; message: string };
 
 export const configError = (message: string) => new JsToolError("config_error", `Custom tool configuration error: ${message}`);

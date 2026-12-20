@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { randomBytes } from "node:crypto";
 import webApp from "../web/index.html";
-import { db, isUniqueViolation, setDatabase, userIdentities, users } from "./db";
+import { userCommand } from "./auth/accounts";
+import { setDatabase } from "./db";
+import { backupCommand } from "./db/backup";
 import { importRustCommand, openServerDatabase } from "./db/import-rust";
 import { env } from "./env";
 import { serve } from "./http";
@@ -14,6 +16,12 @@ Usage: docker compose run --rm mcp-manager <command>
 Commands:
   serve                       Start the web UI, API and MCP gateway
   user:create <email> <name>  Create a password account (prompts or reads MCPM_PASSWORD)
+  user:list                   Show accounts, sign-in methods, machines and token activity
+  user:password <email>       Set a password and sign out all browsers
+  user:disable <email>        Block the account and sign out all browsers
+  user:enable <email>         Restore access to a disabled account
+  user:delete <email> [--force]  Preview or confirm permanent deletion
+  backup [file]               Save a consistent SQLite snapshot without stopping the server
   key:generate                Print a new APP_KEY
   import:rust [file] [--dry-run]  Import a Rust SQLite snapshot into an empty database
 `;
@@ -40,39 +48,6 @@ async function serveCommand(): Promise<number> {
     return new Promise(() => {});
 }
 
-async function createUserCommand(args: string[]): Promise<number> {
-    const [email, ...nameParts] = args;
-    const name = nameParts.join(" ");
-    if (!email || !name) {
-        console.error("Usage: docker compose run --rm mcp-manager user:create <email> <name>");
-        return 1;
-    }
-
-    const password = process.env.MCPM_PASSWORD ?? prompt("Password:") ?? "";
-    if (password.length < 8) {
-        console.error("The password must be at least 8 characters.");
-        return 1;
-    }
-
-    setDatabase(openServerDatabase());
-
-    try {
-        const hash = await Bun.password.hash(password);
-        db.transaction((tx) => {
-            const user = tx.insert(users).values({ email: email.toLowerCase(), name, emailVerifiedAt: new Date() }).returning().get();
-            tx.insert(userIdentities)
-                .values({ userId: user.id, provider: "credential", providerSubject: String(user.id), password: hash })
-                .run();
-        });
-    } catch (error) {
-        if (!isUniqueViolation(error)) throw error;
-        console.error(`A user with the email ${email} already exists.`);
-        return 1;
-    }
-    console.log(`Created ${email}.`);
-    return 0;
-}
-
 async function main(): Promise<number> {
     const [command, ...args] = process.argv.slice(2);
 
@@ -80,7 +55,14 @@ async function main(): Promise<number> {
         case "serve":
             return serveCommand();
         case "user:create":
-            return createUserCommand(args);
+        case "user:list":
+        case "user:password":
+        case "user:disable":
+        case "user:enable":
+        case "user:delete":
+            return userCommand(command, args);
+        case "backup":
+            return backupCommand(args);
         case "import:rust":
             return importRustCommand(args);
         case "key:generate":

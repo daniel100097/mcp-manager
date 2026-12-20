@@ -1,15 +1,18 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
     type CallToolResult,
     Client,
     ProtocolError,
+    ProtocolErrorCode,
     SdkHttpError,
     StreamableHTTPClientTransport,
     UnauthorizedError,
 } from "@modelcontextprotocol/client";
 import { and, eq } from "drizzle-orm";
 import { version as appVersion } from "../../../package.json";
+import { redactSecrets } from "../audit";
 import { sha256Hex } from "../crypto";
-import { type Credential, credentials, db, type McpServer, mcpServers, type RawToolDefinition } from "../db";
+import { type CatalogEntries, type Credential, credentials, db, type McpServer, mcpServers, type RawToolDefinition } from "../db";
 import { staticSecretValue } from "../domain/credentials";
 import { env } from "../env";
 import { oauthAccessToken } from "./oauth";
@@ -28,7 +31,7 @@ export const FORBIDDEN_CUSTOM_HEADERS: string[] = [
     "mcp-name",
 ];
 
-export type UpstreamErrorKind = "ssrf" | "auth_required" | "invalid_config" | "timeout" | "transport" | "internal";
+export type UpstreamErrorKind = "cancelled" | "ssrf" | "auth_required" | "invalid_config" | "timeout" | "transport" | "internal";
 
 /** A failed upstream call. Its message never contains the server's secrets or URL query. */
 export class UpstreamMcpError extends Error {
@@ -55,28 +58,48 @@ export const upstreamError = {
 
 export interface ListedUpstreamTools {
     tools: RawToolDefinition[];
+    catalog?: CatalogEntries;
     protocolVersion: string | null;
 }
 
 const IDLE_EVICTION_MS = 10 * 60 * 1000;
 const MAX_ERROR_CHARS = 1000;
+const MAX_SCRUB_CHARS = 32 * 1024;
 const MAX_TOOL_PAGES = 100;
 
 /** Per-server timeout, kept between one second and one minute. */
 const clampTimeout = (timeoutMs: number) => Math.min(Math.max(timeoutMs, 1_000), 60_000);
 
 /** Turns the text of a failed request into an error without the server's secrets or URL queries in it. */
-export function classifyTransportError(raw: string, secrets: string[]): UpstreamMcpError {
-    let sanitized = stripUrlQueryParams(raw);
-    for (const secret of secrets) {
-        if (secret) sanitized = sanitized.replaceAll(secret, "[REDACTED]");
+function scrub(raw: string, secrets: string[]) {
+    // Omit oversized messages rather than cutting a credential in half before masking it.
+    if (raw.length > MAX_SCRUB_CHARS) return "[oversized error omitted]";
+    const patterns = new Set<string>();
+    for (const secret of new Set(secrets)) {
+        if (!secret) continue;
+        if (secret.length > MAX_SCRUB_CHARS || patterns.size >= 256) return "[REDACTED]";
+        patterns.add(secret);
+        patterns.add(encodeURIComponent(secret.toWellFormed()));
+        patterns.add(new URLSearchParams({ v: secret }).toString().slice(2));
     }
+    let sanitized = raw;
+    for (const pattern of [...patterns].sort((a, b) => b.length - a.length)) {
+        sanitized = sanitized.replaceAll(pattern, "[REDACTED]");
+        if (sanitized.length > MAX_SCRUB_CHARS) return "[REDACTED]";
+    }
+    return stripUrlQueryParams(sanitized);
+}
+
+export function classifyTransportError(raw: string, secrets: string[]): UpstreamMcpError {
+    let sanitized = scrub(raw, secrets);
     if (sanitized.length > MAX_ERROR_CHARS) sanitized = `${sanitized.slice(0, MAX_ERROR_CHARS)}…`;
 
     const lower = sanitized.toLowerCase();
-    const authRequired = ["auth required", "authorization required", "insufficient scope", "unauthorized", "http 401", "status: 401"].some(
-        (needle) => lower.includes(needle),
-    );
+    const authRequired =
+        raw.startsWith("HTTP 401:") ||
+        ["auth required", "authorization required", "insufficient scope", "unauthorized", "http 401", "status: 401"].some((needle) =>
+            lower.includes(needle),
+        );
     return authRequired ? upstreamError.authRequired(sanitized) : upstreamError.transport(sanitized);
 }
 
@@ -100,9 +123,6 @@ function toUpstreamError(error: unknown, server: McpServer, secrets: string[]): 
     }
     return classifyTransportError(error instanceof Error ? error.message : String(error), secrets);
 }
-
-/** Whether the server answered with a JSON-RPC error of its own, which says nothing against the connection. */
-const isServerAnswer = (error: unknown) => error instanceof ProtocolError;
 
 interface ResolvedConnection {
     url: URL;
@@ -222,7 +242,7 @@ async function resolveConnection(server: McpServer): Promise<ResolvedConnection>
             ]),
         ),
         allowPrivate,
-        secrets: secret ? [secret, encodeURIComponent(secret)] : [],
+        secrets: [secret, ...Object.values(injection.extraHeaders ?? {}), ...url.searchParams.values()].filter(Boolean),
     };
 }
 
@@ -236,9 +256,9 @@ interface PooledSession {
     closed: boolean;
 }
 
-const sessions = new Map<number, PooledSession>();
+const sessions = new Map<string, PooledSession>();
 /** Connections being opened, so calls that arrive together share one. */
-const connecting = new Map<number, { configHash: string; session: Promise<PooledSession> }>();
+const connecting = new Map<string, { configHash: string; session: Promise<PooledSession> }>();
 
 async function closeSession(session: PooledSession): Promise<void> {
     session.closed = true;
@@ -250,25 +270,59 @@ async function closeSession(session: PooledSession): Promise<void> {
     await session.client.close().catch(() => {});
 }
 
-async function evict(mcpServerId: number): Promise<void> {
-    const session = sessions.get(mcpServerId);
-    sessions.delete(mcpServerId);
-    connecting.delete(mcpServerId);
+async function evictKey(key: string): Promise<void> {
+    const session = sessions.get(key);
+    sessions.delete(key);
+    connecting.delete(key);
     if (session) await closeSession(session);
+}
+
+async function evict(mcpServerId: number) {
+    const keys = new Set([...sessions.keys(), ...connecting.keys()]);
+    await Promise.all([...keys].filter((key) => key.startsWith(`${mcpServerId}/`)).map(evictKey));
 }
 
 function evictIdle(): void {
     const now = Date.now();
     for (const [mcpServerId, session] of sessions) {
-        if (now - session.lastUsed >= IDLE_EVICTION_MS) void evict(mcpServerId);
+        if (now - session.lastUsed >= IDLE_EVICTION_MS) void evictKey(mcpServerId);
     }
+}
+
+// The SDK may fetch several pages or an SSE stream for one operation. All consume the same budget.
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const requests = new AsyncLocalStorage<{ remaining: number; signal: AbortSignal }>();
+
+async function fetchMcp(url: URL | string, init: RequestInit & { allowPrivate: boolean; timeoutMs: number }) {
+    const budget = requests.getStore() ?? { remaining: MAX_RESPONSE_BYTES, signal: AbortSignal.timeout(init.timeoutMs) };
+    const signal = init.signal ? AbortSignal.any([budget.signal, init.signal]) : budget.signal;
+    const response = await safeFetch(url, { ...init, signal });
+    if (!response.body) return response;
+    const tooLarge = () => upstreamError.transport("Response exceeds the 8 MB limit.");
+    if (Number(response.headers.get("content-length")) > budget.remaining) {
+        void response.body.cancel().catch(() => {});
+        throw tooLarge();
+    }
+    const bounded = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+                budget.remaining -= chunk.byteLength;
+                if (budget.remaining < 0) throw tooLarge();
+                controller.enqueue(chunk);
+            },
+        }),
+        { signal },
+    );
+    const result = new Response(bounded, response);
+    Object.defineProperty(result, "url", { value: response.url });
+    return result;
 }
 
 async function connect(server: McpServer, resolved: ResolvedConnection): Promise<PooledSession> {
     const timeoutMs = clampTimeout(server.timeoutMs);
     const transport = new StreamableHTTPClientTransport(resolved.url, {
         requestInit: { headers: resolved.headers },
-        fetch: (url, init) => safeFetch(url, { ...init, allowPrivate: resolved.allowPrivate, timeoutMs }),
+        fetch: (url, init) => fetchMcp(url, { ...init, allowPrivate: resolved.allowPrivate, timeoutMs }),
     });
     // No capabilities: upstream servers get no sampling, elicitation or roots from the gateway.
     const client = new Client(
@@ -302,71 +356,160 @@ async function connect(server: McpServer, resolved: ResolvedConnection): Promise
     return session;
 }
 
-async function getOrConnect(server: McpServer): Promise<PooledSession> {
+async function getOrConnect(server: McpServer, key: string): Promise<PooledSession> {
     evictIdle();
     const resolved = await resolveConnection(server);
 
-    const pooled = sessions.get(server.id);
+    const pooled = sessions.get(key);
     if (pooled && pooled.configHash === resolved.configHash && !pooled.closed) {
         pooled.lastUsed = Date.now();
         return pooled;
     }
 
-    const pending = connecting.get(server.id);
+    const pending = connecting.get(key);
     if (pending && pending.configHash === resolved.configHash) return pending.session;
 
     const opening = connect(server, resolved);
     const entry = { configHash: resolved.configHash, session: opening };
-    connecting.set(server.id, entry);
+    connecting.set(key, entry);
     try {
         const session = await opening;
-        const replaced = sessions.get(server.id);
-        sessions.set(server.id, session);
+        if (connecting.get(key) !== entry) {
+            void closeSession(session);
+            throw upstreamError.transport("Server settings changed while connecting.");
+        }
+        const replaced = sessions.get(key);
+        sessions.set(key, session);
         if (replaced) void closeSession(replaced);
         return session;
     } finally {
-        if (connecting.get(server.id) === entry) connecting.delete(server.id);
+        if (connecting.get(key) === entry) connecting.delete(key);
     }
 }
 
 /** Runs `request` on the server's session, on a fresh one when the server has forgotten the pooled one. */
-async function onSession<T>(server: McpServer, request: (session: PooledSession, timeoutMs: number) => Promise<T>): Promise<T> {
+interface CallOptions {
+    signal?: AbortSignal;
+    userId?: number;
+    onErrorText?: (text: string) => void;
+}
+
+async function onSession<T>(
+    server: McpServer,
+    request: (session: PooledSession, options: { timeout: number; signal: AbortSignal }) => Promise<T>,
+    options: CallOptions = {},
+): Promise<T> {
     const timeoutMs = clampTimeout(server.timeoutMs);
-
+    const key = `${server.id}/${options.userId ?? server.userId}`;
+    const cancelled = () => new UpstreamMcpError("cancelled", "Upstream MCP request cancelled");
     for (let attempt = 0; ; attempt++) {
-        const session = await getOrConnect(server);
+        if (options.signal?.aborted) throw cancelled();
+        const session = await getOrConnect(server, key);
+        if (options.signal?.aborted) throw cancelled();
+        const timeout = AbortSignal.timeout(timeoutMs);
+        const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
         try {
-            return await withTimeout(request(session, timeoutMs), timeoutMs);
+            return await requests.run({ remaining: MAX_RESPONSE_BYTES, signal }, () =>
+                request(session, { timeout: timeoutMs + 1000, signal }),
+            );
         } catch (error) {
-            if (!isServerAnswer(error) && sessions.get(server.id) === session) await evict(server.id);
-
-            // 404 is how a server says the session expired, before it has run anything.
+            if (options.signal?.aborted) throw cancelled();
+            if (timeout.aborted) throw upstreamError.timeout(server.timeoutMs);
+            // 404 is how the server says a session expired before it ran the request.
             const sessionExpired = error instanceof SdkHttpError && error.status === 404 && session.transport.sessionId !== undefined;
+            if ((sessionExpired || session.closed) && sessions.get(key) === session) void evictKey(key);
             if (sessionExpired && attempt === 0) continue;
-            throw toUpstreamError(error, server, session.secrets);
+            const failure = toUpstreamError(error, server, session.secrets);
+            if (failure.isAuthRequired && sessions.get(key) === session) {
+                db.update(mcpServers)
+                    .set({ syncStatus: "auth_required", lastSyncError: failure.message })
+                    .where(and(eq(mcpServers.id, server.id), eq(mcpServers.userId, server.userId)))
+                    .run();
+            }
+            throw failure;
         }
     }
 }
 
-/** Keeps one connected MCP client per upstream server and injects the server's credentials. */
+/** Keep the agent result intact. Only the redacted failure text goes into the activity log. */
+export async function callWithSummary(
+    server: McpServer,
+    userId: number,
+    name: string,
+    args: Record<string, unknown> | undefined,
+    signal?: AbortSignal,
+) {
+    let error: string | undefined;
+    const result = await sessionPool.callTool(server, name, args, {
+        userId,
+        signal,
+        onErrorText(text) {
+            const bytes = Buffer.from(redactSecrets(text));
+            let end = Math.min(bytes.length, 2048);
+            while (end && (bytes[end]! & 0xc0) === 0x80) end--;
+            error = bytes.subarray(0, end).toString();
+        },
+    });
+    const summary = {
+        is_error: result.isError === true,
+        bytes: Buffer.byteLength(JSON.stringify(result.content ?? [])),
+        ...(error && { error }),
+    };
+    return { result, summary };
+}
+
+/** Shared servers use a different upstream session for each consuming account. */
 export const sessionPool = {
-    /** @throws UpstreamMcpError */
     async listTools(server: McpServer): Promise<ListedUpstreamTools> {
-        return onSession(server, async (session, timeoutMs) => {
-            const { tools } = await session.client.listTools({}, { timeout: timeoutMs + 1_000, cacheMode: "refresh" });
-            return { tools, protocolVersion: session.protocolVersion };
+        return onSession(server, async (session, options) => {
+            const client = session.client;
+            const capabilities = client.getServerCapabilities();
+            const refresh = { ...options, cacheMode: "refresh" as const };
+            const prompts = server.offerPrompts && capabilities?.prompts;
+            const resources = server.offerResources && capabilities?.resources;
+            const { tools } = capabilities?.tools || !(prompts || resources) ? await client.listTools({}, refresh) : { tools: [] };
+            const listed: ListedUpstreamTools = { tools, protocolVersion: session.protocolVersion };
+            if (server.offerPrompts || server.offerResources) {
+                const catalog: CatalogEntries = { prompts: [], resources: [], templates: [] };
+                if (prompts) catalog.prompts = (await client.listPrompts({}, refresh)).prompts;
+                if (resources) {
+                    catalog.resources = (await client.listResources({}, refresh)).resources;
+                    try {
+                        catalog.templates = (await client.listResourceTemplates({}, refresh)).resourceTemplates;
+                    } catch (error) {
+                        if (!(error instanceof ProtocolError && error.code === ProtocolErrorCode.MethodNotFound)) throw error;
+                    }
+                }
+                listed.catalog = catalog;
+            }
+            return listed;
         });
     },
-    /** Calls `upstreamName` on `server` (the connection server, never a linked one). @throws UpstreamMcpError */
-    async callTool(server: McpServer, upstreamName: string, args: Record<string, unknown> | undefined): Promise<CallToolResult> {
-        return onSession(server, (session, timeoutMs) =>
-            session.client.callTool(
-                { name: upstreamName, arguments: args },
-                {
-                    timeout: timeoutMs + 1_000,
-                },
-            ),
+    async callTool(
+        server: McpServer,
+        upstreamName: string,
+        args: Record<string, unknown> | undefined,
+        options: CallOptions = {},
+    ): Promise<CallToolResult> {
+        return onSession(
+            server,
+            async (session, request) => {
+                const result = await session.client.callTool({ name: upstreamName, arguments: args }, request);
+                if (result.isError && options.onErrorText) {
+                    const first = result.content.find((item) => item.type === "text");
+                    if (first?.type === "text") options.onErrorText(scrub(first.text, session.secrets));
+                }
+                return result;
+            },
+            options,
         );
+    },
+    catalog<T>(
+        server: McpServer,
+        request: (client: Client, options: { timeout: number; signal: AbortSignal; cacheMode: "refresh" }) => Promise<T>,
+        signal: AbortSignal,
+    ) {
+        return onSession(server, (session, options) => request(session.client, { ...options, cacheMode: "refresh" }), { signal });
     },
     /** Drops the server's connection, e.g. after its settings changed. */
     async evictServer(mcpServerId: number): Promise<void> {

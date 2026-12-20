@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { useActionHandlers } from "@/lib/actions";
 import { formatRelativeTime } from "@/lib/format";
 import { formatLocalCommand, isLocalOnlyServer, isLocalServer } from "@/lib/servers";
@@ -149,6 +150,105 @@ function ShareCard({ server, linkedUserCount }: { server: Server; linkedUserCoun
     );
 }
 
+function AgentSettings({ server }: { server: Server }) {
+    const trpc = useTRPC();
+    const [agentHint, setAgentHint] = useState(server.agentHint ?? "");
+    const [holdChanges, setHoldChanges] = useState(server.holdChanges);
+    const [offerPrompts, setOfferPrompts] = useState(server.offerPrompts);
+    const [offerResources, setOfferResources] = useState(server.offerResources);
+    const save = useMutation(trpc.mcpServers.agentSettings.mutationOptions(useActionHandlers()));
+    return (
+        <SectionCard
+            title="Agent access"
+            description="Only assigned machines and projects receive this guidance. Leave out credentials and private information."
+        >
+            <form
+                className="grid gap-4 px-5 text-sm"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    save.mutate({ id: server.id, agentHint, holdChanges, offerPrompts, offerResources });
+                }}
+            >
+                <label htmlFor="agent-hint" className="grid gap-1.5">
+                    What agents are told about this server
+                    <Textarea
+                        id="agent-hint"
+                        value={agentHint}
+                        maxLength={500}
+                        placeholder="Use this server to look up engineering tickets."
+                        onChange={(event) => setAgentHint(event.target.value)}
+                    />
+                </label>
+                <FieldError message={fieldErrors(save.error).agentHint} />
+                {!isLocalOnlyServer(server) && (
+                    <label htmlFor="holdChanges" className="flex items-start gap-3">
+                        <Switch id="holdChanges" checked={holdChanges} onCheckedChange={setHoldChanges} />
+                        <span>
+                            Review changes to known tools before publishing
+                            <span className="mt-1 block text-xs text-muted-foreground">
+                                Agents keep seeing the approved description and schema. Calls still run the current implementation. Switch
+                                off a tool to stop calls. {isLocalServer(server) && "Review each machine separately."}
+                                {server.holdChanges && !holdChanges && " Changes will publish automatically on the next sync."}
+                            </span>
+                        </span>
+                    </label>
+                )}
+                {server.linkedServerId === null && (
+                    <>
+                        <label htmlFor="offerPrompts" className="flex items-center gap-3">
+                            <Switch id="offerPrompts" checked={offerPrompts} onCheckedChange={setOfferPrompts} />
+                            Offer prompts to agents
+                        </label>
+                        <label htmlFor="offerResources" className="flex items-center gap-3">
+                            <Switch id="offerResources" checked={offerResources} onCheckedChange={setOfferResources} />
+                            Allow agents to read listed resources and matching URI templates
+                        </label>
+                    </>
+                )}
+                <Button className="justify-self-start" variant="outline" type="submit" disabled={save.isPending}>
+                    Save agent settings
+                </Button>
+            </form>
+        </SectionCard>
+    );
+}
+
+function DefinitionChange({ toolId, machineId, change }: { toolId: number; machineId?: number; change: Tool["change"] }) {
+    const trpc = useTRPC();
+    const approve = useMutation(trpc.mcpServers.approveDefinition.mutationOptions(useActionHandlers()));
+    if (!change) return null;
+    const { at, before, after, revision } = change;
+    return (
+        <details className="mt-2 text-sm">
+            <summary className="cursor-pointer font-medium">
+                {revision ? "Review pending change" : "Changed upstream"} · {formatRelativeTime(at)}
+            </summary>
+            <div className="mt-3 grid gap-2 md:grid-cols-2">
+                {[before, after].map((definition, index) => (
+                    <div className="min-w-0" key={index === 0 ? "before" : "after"}>
+                        <p className="text-xs text-muted-foreground">
+                            {index === 0 ? (revision ? "Approved" : "Previous") : revision ? "Proposed" : "Current"}
+                        </p>
+                        <pre className="mt-1 max-h-80 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">
+                            {JSON.stringify(definition, null, 2).replace(/\p{Cf}/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)}
+                        </pre>
+                    </div>
+                ))}
+            </div>
+            {revision && (
+                <Button
+                    className="mt-3"
+                    size="sm"
+                    disabled={approve.isPending}
+                    onClick={() => approve.mutate({ toolId, machineId, revision })}
+                >
+                    Approve definition
+                </Button>
+            )}
+        </details>
+    );
+}
+
 function ToolRow({ tool, canTest, onTest }: { tool: Tool; canTest: boolean; onTest: (tool: TestableTool) => void }) {
     const trpc = useTRPC();
     const setEnabled = useMutation(trpc.mcpServers.setToolEnabled.mutationOptions({ ...useActionHandlers() }));
@@ -161,10 +261,23 @@ function ToolRow({ tool, canTest, onTest }: { tool: Tool; canTest: boolean; onTe
                     {tool.exposedName !== tool.upstreamName && (
                         <span className="font-mono text-xs break-all text-muted-foreground">({tool.upstreamName})</span>
                     )}
-                    {tool.readOnlyHint && <ToneBadge>Read-only</ToneBadge>}
+                    {!tool.reports.length && tool.readOnlyHint && <ToneBadge>Read-only</ToneBadge>}
                     {tool.isRemovedUpstream && <ToneBadge tone="red">Removed upstream</ToneBadge>}
                 </div>
-                {tool.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{tool.description}</p>}
+                {tool.reports.length === 0 && tool.description && (
+                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{tool.description}</p>
+                )}
+                <DefinitionChange toolId={tool.id} change={tool.change} />
+                {tool.reports.map((report) => (
+                    <div className="mt-2 border-l-2 pl-3" key={report.machineId}>
+                        <p className="flex items-center gap-2 text-xs font-medium">
+                            {report.machineName}
+                            {report.readOnlyHint && <ToneBadge>Read-only</ToneBadge>}
+                        </p>
+                        {report.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{report.description}</p>}
+                        <DefinitionChange toolId={tool.id} machineId={report.machineId} change={report.change} />
+                    </div>
+                ))}
             </div>
 
             <div className="flex items-center gap-2.5">
@@ -210,7 +323,10 @@ function ToolsCard({ server, tools, onTest }: { server: Server; tools: Tool[]; o
             (tool) =>
                 tool.exposedName.toLowerCase().includes(query) ||
                 tool.upstreamName.toLowerCase().includes(query) ||
-                (tool.description?.toLowerCase().includes(query) ?? false),
+                tool.description?.toLowerCase().includes(query) ||
+                tool.reports.some(
+                    (report) => report.machineName.toLowerCase().includes(query) || report.description?.toLowerCase().includes(query),
+                ),
         );
     }, [tools, search]);
 
@@ -425,6 +541,7 @@ function ServerDetails({ page, deleting, onDelete }: { page: ServerPage; deletin
             {/* The server stores the prefix normalized, so the field starts over from what was saved. */}
             <ToolPrefixCard key={server.toolPrefix} server={server} />
 
+            <AgentSettings server={server} />
             <UsedInCard placements={placements} what="server" name={server.name} target={{ mcpServerId: server.id }} />
 
             {!isLinked && <ShareCard server={server} linkedUserCount={linkedUserCount} />}
@@ -484,7 +601,20 @@ export function McpServersShow() {
     const isId = Number.isInteger(id) && id > 0;
     useOAuthOutcomeToast();
 
-    const page = useQuery(trpc.mcpServers.get.queryOptions({ id }, { enabled: isId }));
+    const page = useQuery(
+        trpc.mcpServers.get.queryOptions(
+            { id },
+            {
+                enabled: isId,
+                refetchInterval: (query) => {
+                    const server = query.state.data?.server;
+                    return server?.isEnabled && !isLocalServer(server) && !server.linkedServerId && server.syncStatus === "pending"
+                        ? 3000
+                        : false;
+                },
+            },
+        ),
+    );
     const remove = useMutation(
         trpc.mcpServers.delete.mutationOptions({ ...useActionHandlers({ onSuccess: () => navigate("/mcp-servers") }) }),
     );

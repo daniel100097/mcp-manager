@@ -5,11 +5,13 @@ import {
     type ActivityStatus,
     activityLogs,
     db,
+    type ErrorKind,
     machines,
     machineTokens,
     projects,
     type TargetKind,
 } from "./db";
+import { truncate } from "./domain/text";
 import { env } from "./env";
 
 export interface NewActivityLog {
@@ -29,6 +31,7 @@ export interface NewActivityLog {
     customToolId?: number | null;
     toolName?: string | null;
     status: ActivityStatus;
+    errorKind?: ErrorKind | null;
     /** Stored redacted and summarized; pass the raw value. */
     requestSummary?: unknown;
     responseSummary?: unknown;
@@ -61,12 +64,46 @@ const SENSITIVE_KEY_FRAGMENTS = [
 
 const isSensitiveKey = (key: string) => SENSITIVE_KEY_FRAGMENTS.some((fragment) => key.toLowerCase().includes(fragment));
 
+/** A secret can also be embedded in an otherwise ordinary error, argument or console message. */
+export function redactSecrets(text: string): string {
+    return text
+        .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[REDACTED]")
+        .replace(/\b(?:mcpm_(?:mt|ut)_|gh[opusr]_|github_pat_|xox[baprs]-|sk-(?:proj-)?|(?:sk|rk)_(?:live|test)_)[\w-]{8,}/g, "[REDACTED]")
+        .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED]")
+        .replace(/\b(Bearer|Basic)\s+[\w.+~/=-]+/gi, "$1 [REDACTED]")
+        .replace(
+            /(["']?(?:password|api[-_]?key|secret|access_token|refresh_token)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s&,]+)/gi,
+            "$1[REDACTED]",
+        );
+}
+
+export function failureKind(error: unknown): ErrorKind {
+    const kind = (error as { kind?: string } | null)?.kind;
+    switch (kind) {
+        case "timeout":
+        case "auth_required":
+        case "cancelled":
+            return kind;
+        case "ssrf":
+        case "invalid_config":
+        case "config_error":
+            return "config";
+        case "transport":
+            return "upstream";
+        case "invalid_arguments":
+        case "runtime":
+            return "tool_error";
+        default:
+            return "internal";
+    }
+}
+
 function redact(value: unknown, depth: number): unknown {
     if (depth > MAX_DEPTH) return "[truncated: max depth]";
 
     if (typeof value === "string") {
         const bytes = Buffer.byteLength(value);
-        return bytes > MAX_STRING_BYTES ? `[omitted: ${bytes} bytes]` : value;
+        return bytes > MAX_STRING_BYTES ? `[omitted: ${bytes} bytes]` : redactSecrets(value);
     }
     if (Array.isArray(value)) return value.slice(0, MAX_ARRAY_ITEMS).map((item) => redact(item, depth + 1));
     if (value !== null && typeof value === "object") {
@@ -84,7 +121,7 @@ export function redactAndSummarize(value: unknown): unknown {
     const bytes = Buffer.byteLength(serialized);
     if (bytes <= MAX_SUMMARY_BYTES) return redacted;
 
-    return { _truncated: true, bytes, preview: [...serialized].slice(0, 1024).join("") };
+    return { _truncated: true, bytes, preview: truncate(serialized, 1024) };
 }
 
 /** Cuts console output to 8 KB, at a character boundary. */
@@ -98,7 +135,7 @@ export function truncateConsoleOutput(raw: string): string {
     return `${bytes.subarray(0, end).toString()}…\n[truncated: ${bytes.length} total bytes]`;
 }
 
-const cut = (value: string | null | undefined, length: number) => (value == null ? null : [...value].slice(0, length).join(""));
+const cut = (value: string | null | undefined, length: number) => (value == null ? null : truncate(value, length));
 const summary = (value: unknown) => (value === undefined || value === null ? null : redactAndSummarize(value));
 const duration = (ms: number | undefined) => Math.min(Math.max(Math.round(ms ?? 0), 0), MAX_DURATION_MS);
 
@@ -123,9 +160,10 @@ export function recordActivity(entry: NewActivityLog): ActivityLog {
             customToolId: entry.customToolId ?? null,
             toolName: cut(entry.toolName, 255),
             status: entry.status,
+            errorKind: entry.errorKind ?? (entry.status === "error" ? "tool_error" : null),
             requestSummary: summary(entry.requestSummary),
             responseSummary: summary(entry.responseSummary),
-            consoleOutput: entry.consoleOutput == null ? null : truncateConsoleOutput(entry.consoleOutput),
+            consoleOutput: entry.consoleOutput == null ? null : truncateConsoleOutput(redactSecrets(entry.consoleOutput)),
             durationMs: duration(entry.durationMs),
             clientIp: cut(entry.clientIp, 64),
         })
@@ -136,13 +174,14 @@ export function recordActivity(entry: NewActivityLog): ActivityLog {
 /** Updates an activity log row once its call has finished (used by the bridge's two-step calls). */
 export function finishActivity(
     id: number,
-    patch: Pick<NewActivityLog, "status" | "responseSummary" | "consoleOutput" | "durationMs">,
+    patch: Pick<NewActivityLog, "status" | "errorKind" | "responseSummary" | "consoleOutput" | "durationMs">,
 ): void {
     db.update(activityLogs)
         .set({
             status: patch.status,
+            errorKind: patch.errorKind ?? (patch.status === "error" ? "tool_error" : null),
             ...(patch.responseSummary !== undefined ? { responseSummary: summary(patch.responseSummary) } : {}),
-            ...(patch.consoleOutput != null ? { consoleOutput: truncateConsoleOutput(patch.consoleOutput) } : {}),
+            ...(patch.consoleOutput != null ? { consoleOutput: truncateConsoleOutput(redactSecrets(patch.consoleOutput)) } : {}),
             ...(patch.durationMs !== undefined ? { durationMs: duration(patch.durationMs) } : {}),
         })
         .where(eq(activityLogs.id, id))

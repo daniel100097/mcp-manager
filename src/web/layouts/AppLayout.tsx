@@ -1,11 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Activity, Code2, FolderKanban, Home, KeyRound, Laptop, LogOut, Menu, PauseCircle, Play, Plug, Shield } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, NavLink } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useActionHandlers } from "@/lib/actions";
-import { useTRPC } from "@/lib/trpc";
+import { signedOut, useTRPC } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 
 const primaryNav = [
@@ -24,38 +24,27 @@ const toolsNav = [
 
 const navRowClass =
     "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
-const activeNavRowClass = "bg-background font-medium text-foreground shadow-xs ring-1 ring-border";
+const navLinkClass = ({ isActive }: { isActive: boolean }) =>
+    cn(navRowClass, isActive && "bg-background font-medium text-foreground shadow-xs ring-1 ring-border");
 
+/** The same drawing as favicon.svg: change both together. */
 export function BrandMark() {
     return (
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-            <svg viewBox="0 0 24 24" fill="none" className="size-4.5" aria-hidden="true">
-                <path d="M5 7v5a7 7 0 0 0 14 0V7" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-                <circle cx="12" cy="12" r="2.75" fill="currentColor" />
+        <span className="flex size-8 shrink-0 rounded-md bg-primary text-primary-foreground">
+            <svg viewBox="0 0 32 32" fill="currentColor" className="size-8" aria-hidden="true">
+                <path d="M6 24V14a6 6 0 0 1 6-6a5 5 0 0 1 4 2a5 5 0 0 1 4-2a6 6 0 0 1 6 6v10h-4V14a2 2 0 0 0-4 0h-4a2 2 0 0 0-4 0v10z" />
+                <path d="M14 24v-4a2 2 0 0 1 4 0v4z" />
             </svg>
         </span>
     );
 }
 
-function useIsActive() {
-    const { pathname } = useLocation();
-    return (to: string) => (to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(`${to}/`));
-}
-
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-    const isActive = useIsActive();
-
     const link = (item: (typeof primaryNav)[number]) => (
-        <Link
-            key={item.to}
-            to={item.to}
-            onClick={onNavigate}
-            aria-current={isActive(item.to) ? "page" : undefined}
-            className={cn(navRowClass, isActive(item.to) && activeNavRowClass)}
-        >
+        <NavLink key={item.to} to={item.to} onClick={onNavigate} className={navLinkClass}>
             <item.icon className="size-4" />
             {item.label}
-        </Link>
+        </NavLink>
     );
 
     return (
@@ -80,23 +69,16 @@ function UserInitial({ name }: { name: string }) {
 
 function AccountLinks({ onNavigate }: { onNavigate?: () => void }) {
     const trpc = useTRPC();
-    const queryClient = useQueryClient();
-    const isActive = useIsActive();
     const session = useQuery(trpc.auth.session.queryOptions());
-    const logout = useMutation(trpc.auth.logout.mutationOptions({ onSuccess: () => queryClient.clear() }));
+    const logout = useMutation(trpc.auth.logout.mutationOptions({ onSuccess: signedOut }));
     const name = session.data?.user?.name ?? "Settings";
 
     return (
         <div className="flex flex-col gap-1 border-t pt-3">
-            <Link
-                to="/settings/profile"
-                onClick={onNavigate}
-                aria-current={isActive("/settings") ? "page" : undefined}
-                className={cn(navRowClass, isActive("/settings") && activeNavRowClass)}
-            >
+            <NavLink to="/settings/profile" onClick={onNavigate} className={navLinkClass}>
                 <UserInitial name={name} />
                 <span className="truncate">{name}</span>
-            </Link>
+            </NavLink>
             <button type="button" onClick={() => logout.mutate()} className={cn(navRowClass, "cursor-pointer text-left")}>
                 <LogOut className="size-4" />
                 Sign out

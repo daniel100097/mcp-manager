@@ -1,8 +1,9 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { finishActivity, recordActivity } from "../audit";
 import { activityLogs, db } from "../db";
 import { authorizeToolCall, denialMessage, isLocalServer } from "../domain/policy";
+import { truncate } from "../domain/text";
 import {
     activityEntry,
     authenticateMachineToken,
@@ -43,7 +44,7 @@ function deny(
         source: "bridge",
         mcpMethod: "tools/call",
         targetKind: "builtin",
-        toolName: Array.from(tool).slice(0, 255).join(""),
+        toolName: truncate(tool, 255),
         status: "denied",
         requestSummary: args,
         responseSummary: { error: reason },
@@ -107,7 +108,11 @@ export async function closeToolCall(request: Request, _info: RequestInfo, callId
     const authenticated = authenticateMachineToken(request);
     if (authenticated instanceof Response) return authenticated;
 
-    const log = db.select().from(activityLogs).where(eq(activityLogs.id, callId)).get();
+    const log = db
+        .select()
+        .from(activityLogs)
+        .where(and(eq(activityLogs.id, callId), eq(activityLogs.userId, authenticated.user.id)))
+        .get();
     const awaitsOutcome = log && log.source === "bridge" && log.machineTokenId === authenticated.token.id && log.status === "pending";
     if (!awaitsOutcome) return notFound();
 
@@ -121,9 +126,10 @@ export async function closeToolCall(request: Request, _info: RequestInfo, callId
 
     finishActivity(log.id, {
         status: status === "ok" ? "ok" : "error",
+        errorKind: status === "timeout" ? "timeout" : status === "error" ? "tool_error" : null,
         responseSummary:
             typeof error === "string"
-                ? { error: Array.from(error).slice(0, MAX_ERROR_CHARS).join("") }
+                ? { error: truncate(error, MAX_ERROR_CHARS) }
                 : { is_error: outcome.data.is_error, bytes: outcome.data.response_bytes },
         durationMs: outcome.data.duration_ms,
     });

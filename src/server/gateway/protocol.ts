@@ -21,9 +21,9 @@ import {
 import { version as appVersion } from "../../../package.json";
 import { forwardToolResult } from "../domain/mcp";
 import { env } from "../env";
+import type { catalogFor } from "./catalog";
 
 const SERVER_INFO = { name: "mcp-manager", version: appVersion };
-const INSTRUCTIONS = "Unified remote MCP gateway managed by mcp-manager. Tools are dynamically scoped by machine and project.";
 export const PER_REQUEST_VERSION = "2026-07-28";
 const HANDSHAKE_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -36,8 +36,10 @@ export interface ToolDefinition {
 export type ToolResult = CallToolResult;
 
 export interface McpHandlers {
+    catalog(): ReturnType<typeof catalogFor>;
+    instructions(): string;
     listTools(): ToolDefinition[] | Promise<ToolDefinition[]>;
-    callTool(name: string, args: Record<string, unknown> | undefined): Promise<ToolResult>;
+    callTool(name: string, args: Record<string, unknown> | undefined, signal: AbortSignal): Promise<ToolResult>;
 }
 
 export function internalError(message: string, cause: unknown): ProtocolError {
@@ -76,15 +78,20 @@ function refuseMediaTypes(request: Request): Response | null {
     return null;
 }
 
-function gatewayServer(handlers: McpHandlers): Server {
+function gatewayServer(handlers: McpHandlers, message: JSONRPCMessage): Server {
+    const catalog = isJSONRPCRequest(message) && !message.method.startsWith("tools/") ? handlers.catalog() : null;
     const server = new Server(SERVER_INFO, {
-        capabilities: { tools: {} },
-        instructions: INSTRUCTIONS,
+        capabilities: { tools: {}, ...catalog?.capabilities },
+        instructions:
+            isJSONRPCRequest(message) && (message.method === "initialize" || message.method === "server/discover")
+                ? handlers.instructions()
+                : undefined,
         supportedProtocolVersions: HANDSHAKE_VERSIONS,
     });
+    catalog?.register(server);
     server.setRequestHandler("tools/list", async () => ({ tools: await handlers.listTools() }) as ListToolsResult);
-    server.setRequestHandler("tools/call", async ({ params }) => {
-        const result = await handlers.callTool(params.name, params.arguments);
+    server.setRequestHandler("tools/call", async ({ params }, ctx) => {
+        const result = await handlers.callTool(params.name, params.arguments, ctx.mcpReq.signal);
         return forwardToolResult(server, result);
     });
     return server;
@@ -114,7 +121,7 @@ export async function serveStatelessMcp(request: Request, handlers: McpHandlers)
         return rpcError(undefined, ProtocolErrorCode.InvalidRequest, "stateless server does not accept JSON-RPC responses");
 
     if (env().mcpRequire2026 || !(await isLegacyRequest(request, message))) {
-        const handler = createMcpHandler(() => gatewayServer(handlers), { legacy: "reject", maxSubscriptions: 0 });
+        const handler = createMcpHandler(() => gatewayServer(handlers, message), { legacy: "reject", maxSubscriptions: 0 });
         return handler.fetch(request, { parsedBody: message });
     }
 
@@ -131,7 +138,7 @@ export async function serveStatelessMcp(request: Request, handlers: McpHandlers)
         return plain(400, `Bad Request: Unsupported MCP-Protocol-Version: ${version}`);
     }
 
-    const server = gatewayServer(handlers);
+    const server = gatewayServer(handlers, message);
     server.fallbackRequestHandler = async ({ method }) => {
         throw new ProtocolError(ProtocolErrorCode.MethodNotFound, method);
     };

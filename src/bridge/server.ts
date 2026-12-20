@@ -7,9 +7,12 @@ import {
     Server,
 } from "@modelcontextprotocol/server";
 import { forwardToolResult } from "../server/domain/mcp";
+import { truncate } from "../server/domain/text";
+import { Catalog } from "./catalog";
+import { REQUEST_TIMEOUT_MS } from "./gateway";
 import { LocalCallError, LocalServers } from "./local";
 import { BRIDGE_NAME, BRIDGE_VERSION, describeError, isRecord, type ToolDefinition } from "./mcp";
-import type { Outcome, Remote } from "./remote";
+import { type LocalServerLaunch, type Outcome, type Remote, RemoteError } from "./remote";
 
 /** Marks a tool in the remote's list as running on a developer machine: `{ server_id, upstream_name }`. */
 const LOCAL_TOOL_META_KEY = "io.mcp-manager/local";
@@ -31,15 +34,106 @@ type CallParams = CallToolRequest["params"];
 
 /** The MCP server an agent talks to over stdio: remote tools are proxied, local tools run here. */
 export class Bridge {
-    private readonly local = new LocalServers();
+    private readonly local = new LocalServers(() => this.toolsChanged());
     /** The tools the last `tools/list` found running on this machine, by name; null until then. */
     private localRoutes: Map<string, LocalRoute> | null = null;
     private readonly pendingReports = new Set<Promise<void>>();
+    private revision?: string | null;
+    private refresh = Promise.resolve();
+    private timer?: ReturnType<typeof setInterval>;
+    private agent?: Server;
 
     constructor(private readonly remote: Remote) {}
 
-    syncLocalServers(): Promise<void> {
-        return this.local.sync(this.remote);
+    async check(): Promise<boolean> {
+        const identity = await this.remote.identity();
+        if (identity) console.error(`Machine ${identity.machine} · agent ${identity.agent} · project ${identity.project ?? "(none)"}`);
+        const launches = await this.remote.localServers();
+        await this.local.sync(this.remote, launches);
+        const tools = await this.remote.listTools();
+        const privateTools = this.local.privateTools(new Set(tools.map((tool) => tool.name)));
+        console.error(`Gateway returned ${tools.length} tool(s). Found ${privateTools.length} local-only tool(s).`);
+        return launches.every((launch) => this.local.isRunning(launch.id));
+    }
+
+    /** Give initial supervised reports a short window without blocking the agent on child downloads. */
+    async start(): Promise<LocalServerLaunch[]> {
+        const launches = await this.remote.localServers().catch((error) => {
+            console.error(`mcp-manager-bridge: could not load local servers: ${describeError(error)}`);
+            return [];
+        });
+        const sync = this.local.sync(this.remote, launches);
+        const gateway = this.remote.gateway;
+        if (gateway.getProtocolEra() === "modern" && launches.some((launch) => !launch.localOnly && launch.agentHint)) {
+            // Only the gateway knows which reported tools are enabled on this machine. Refresh its
+            // scoped instructions as a whole instead of appending unfiltered launch hints.
+            const deadline = AbortSignal.timeout(2500);
+            await Promise.race([sync, new Promise((resolve) => deadline.addEventListener("abort", resolve, { once: true }))]);
+            if (!deadline.aborted) {
+                await gateway.discover({ signal: deadline }).catch(() => {
+                    console.error("mcp-manager-bridge: could not refresh gateway instructions");
+                });
+            }
+        }
+        return launches;
+    }
+
+    instructions(launches: LocalServerLaunch[]) {
+        const lines = [
+            this.remote.gateway.getDiscoverResult()?.instructions ||
+                this.remote.gateway.getInstructions() ||
+                "Local bridge to an mcp-manager gateway. Tools are scoped by machine and project; some run on this machine.",
+        ];
+        for (const launch of launches) {
+            if (!launch.localOnly) continue;
+            lines.push(
+                `Local only — ${launch.name} (${launch.toolPrefix || launch.slug})${launch.agentHint ? `: ${launch.agentHint}` : ""}`,
+            );
+        }
+        return truncate(lines.join("\n"), 4096);
+    }
+
+    watch(agent: Server): void {
+        this.agent = agent;
+        if (this.timer || this.revision === null) return;
+        this.poll();
+        this.timer = setInterval(() => this.poll(), 30_000);
+    }
+
+    private poll(): void {
+        if (!this.agent || this.revision === null) return;
+        this.refresh = this.refresh
+            .then(async () => {
+                if (!this.agent || this.revision === null) return;
+                const next = await this.remote.revision();
+                const previous = this.revision;
+                this.revision = next;
+                if (next === null) {
+                    clearInterval(this.timer);
+                    return;
+                }
+                if (previous !== undefined && next !== previous) {
+                    await this.local.sync(this.remote);
+                    this.toolsChanged();
+                }
+            })
+            .catch(async (error) => {
+                if (error instanceof RemoteError && error.status === 401) {
+                    await this.local.sync(this.remote, []);
+                    this.toolsChanged();
+                }
+                console.error(`mcp-manager-bridge: could not check for tool changes: ${describeError(error)}`);
+            });
+    }
+
+    private toolsChanged(): void {
+        this.localRoutes = null;
+        void this.agent?.sendToolListChanged().catch(() => {});
+    }
+
+    async catalog(signal: AbortSignal): Promise<Catalog> {
+        await this.local.sync(this.remote);
+        return new Catalog([{ client: this.remote.gateway, timeout: REQUEST_TIMEOUT_MS }, ...this.local.catalogSources()], signal);
     }
 
     /**
@@ -47,7 +141,7 @@ export class Bridge {
      * followed by the tools of local-only servers, which the remote never hears about.
      */
     async tools(): Promise<ToolDefinition[]> {
-        await this.syncLocalServers();
+        await this.local.sync(this.remote);
         const listed = await this.remote.listTools();
 
         const routes = new Map<string, LocalRoute>();
@@ -72,36 +166,46 @@ export class Bridge {
         return tools;
     }
 
-    async call(params: CallParams): Promise<CallToolResult> {
+    async call(params: CallParams, signal?: AbortSignal): Promise<CallToolResult> {
         // An agent may call a tool it remembers from an earlier session before listing tools in this one.
         if (!this.localRoutes) await this.tools();
 
         const route = this.localRoutes?.get(params.name);
-        if (route?.kind === "supervised") return this.callSupervised(params);
-        if (route?.kind === "private") return this.callPrivate(route.serverId, route.upstreamName, params, route.timeoutMs);
-        return this.remote.callTool(forwarded(params));
+        if (route?.kind === "supervised") return this.callSupervised(params, signal);
+        if (route?.kind === "private") return this.callPrivate(route.serverId, route.upstreamName, params, route.timeoutMs, signal);
+        const result = await this.remote.callTool(forwarded(params), signal);
+        if (params.name.startsWith("mcp_manager__")) this.poll();
+        return result;
     }
 
     /** Stops the local servers and lets outcomes that are still being reported reach the remote. */
     async shutdown(): Promise<void> {
+        this.agent = undefined;
+        clearInterval(this.timer);
         const grace = new Promise((resolve) => setTimeout(resolve, PENDING_REPORTS_GRACE_MS));
         await Promise.all([this.local.stopAll(), Promise.race([Promise.all(this.pendingReports), grace])]);
         await this.remote.close().catch(() => {});
     }
 
     /** Runs a tool of a local-only server without telling the remote anything about the call. */
-    private async callPrivate(serverId: number, upstreamName: string, params: CallParams, timeoutMs: number): Promise<CallToolResult> {
+    private async callPrivate(
+        serverId: number,
+        upstreamName: string,
+        params: CallParams,
+        timeoutMs: number,
+        signal?: AbortSignal,
+    ): Promise<CallToolResult> {
         await this.local.syncIfOlderThan(PRIVATE_ASSIGNMENT_MAX_AGE_MS, this.remote);
 
         try {
-            return await this.local.call(serverId, upstreamName, params.arguments, timeoutMs);
+            return await this.local.call(serverId, upstreamName, params.arguments, timeoutMs, true, signal);
         } catch (error) {
             return toolError(describeError(error));
         }
     }
 
     /** Asks the remote for permission, runs the tool on this machine, and reports how it went. */
-    private async callSupervised(params: CallParams): Promise<CallToolResult> {
+    private async callSupervised(params: CallParams, signal?: AbortSignal): Promise<CallToolResult> {
         let authorization: Awaited<ReturnType<Remote["authorize"]>>;
         try {
             authorization = await this.remote.authorize(params.name, params.arguments);
@@ -116,7 +220,14 @@ export class Bridge {
         let result: CallToolResult;
         let outcome: Outcome;
         try {
-            result = await this.local.call(authorization.serverId, authorization.upstreamName, params.arguments, authorization.timeoutMs);
+            result = await this.local.call(
+                authorization.serverId,
+                authorization.upstreamName,
+                params.arguments,
+                authorization.timeoutMs,
+                false,
+                signal,
+            );
             const isError = result.isError ?? false;
             outcome = {
                 status: isError ? "error" : "ok",
@@ -126,7 +237,7 @@ export class Bridge {
                 error: null,
             };
         } catch (error) {
-            const message = describeError(error);
+            const message = signal?.aborted ? "Tool call cancelled." : describeError(error);
             result = toolError(message);
             outcome = {
                 status: error instanceof LocalCallError && error.timedOut ? "timeout" : "error",
@@ -149,17 +260,27 @@ export class Bridge {
 }
 
 /** Serves `bridge` as an MCP server; connect the result to a transport. */
-export function mcpServer(bridge: Bridge): Server {
+export function mcpServer(bridge: Bridge, launches: LocalServerLaunch[] = []): Server {
     const server = new Server(
         { name: BRIDGE_NAME, version: BRIDGE_VERSION },
         {
-            capabilities: { tools: {} },
-            instructions: "Local bridge to an mcp-manager gateway. Tools are scoped by machine and project; some run on this machine.",
+            capabilities: { tools: { listChanged: true }, prompts: {}, resources: {} },
+            instructions: bridge.instructions(launches),
         },
     );
 
     server.setRequestHandler("tools/list", async () => ({ tools: await bridge.tools() }));
-    server.setRequestHandler("tools/call", async (request) => forwardToolResult(server, await bridge.call(request.params)));
+    server.setRequestHandler("tools/call", async (request, ctx) =>
+        forwardToolResult(server, await bridge.call(request.params, ctx.mcpReq.signal)),
+    );
+    server.setRequestHandler("prompts/list", async (_, ctx) => (await bridge.catalog(ctx.mcpReq.signal)).listPrompts());
+    server.setRequestHandler("prompts/get", async ({ params }, ctx) => (await bridge.catalog(ctx.mcpReq.signal)).getPrompt(params));
+    server.setRequestHandler("resources/list", async (_, ctx) => (await bridge.catalog(ctx.mcpReq.signal)).listResources());
+    server.setRequestHandler("resources/templates/list", async (_, ctx) => (await bridge.catalog(ctx.mcpReq.signal)).listTemplates());
+    server.setRequestHandler("resources/read", async ({ params }, ctx) =>
+        (await bridge.catalog(ctx.mcpReq.signal)).readResource(params.uri),
+    );
+    bridge.watch(server);
 
     return server;
 }

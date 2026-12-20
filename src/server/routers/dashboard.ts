@@ -1,6 +1,7 @@
 import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { activityLogs, customTools, db, machines, mcpServers, projects } from "../db";
+import { truncate } from "../domain/text";
 import { protectedProcedure, router } from "../trpc";
 import { machinesWithTokenCounts, publicServer } from "./shared";
 
@@ -119,7 +120,7 @@ function activityFlow(userId: number, cutoff: Date, pivot: Pivot) {
     };
 }
 
-const labelOf = (toolName: string | null) => (toolName ? [...toolName].slice(0, 40).join("") : "Gateway");
+const labelOf = (toolName: string | null) => (toolName ? truncate(toolName, 40) : "Gateway");
 
 function firstName(name: string): string {
     return name.split(/\s+/).find(Boolean) ?? name;
@@ -207,5 +208,5 @@ export const dashboardRouter = router({
 
 function errorSummary(responseSummary: unknown): string | null {
     const error = (responseSummary as { error?: unknown } | null)?.error;
-    return typeof error === "string" ? [...error].slice(0, 240).join("") : null;
+    return typeof error === "string" ? truncate(error, 240) : null;
 }

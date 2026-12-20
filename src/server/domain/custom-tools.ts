@@ -1,4 +1,5 @@
-/** Helpers for the `"x-mcp-upload": true` marker on a custom tool's input parameters. */
+/** Staging and forwarding must agree on what is safe to put into a multipart header. */
+export const isUploadMimeType = (value: string): boolean => value.length <= 120 && /^[\w.+-]+\/[\w.+-]+$/.test(value);
 
 type Schema = Record<string, unknown>;
 

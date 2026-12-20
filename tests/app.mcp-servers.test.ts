@@ -328,7 +328,8 @@ test("updating a server keeps what is left out, clears what is blanked and reset
     await api.mcpServers.updateRemote({ id: oauthServer.id, oauthClientId: "client-b", oauthClientSecret: "secret-b" });
     expect(stored(oauthServer.id).oauthConfig).toEqual({ clientId: "client-b" });
     expect(decrypt(stored(oauthServer.id).oauthClientSecret!)).toBe("secret-b");
-    expect(stored(oauthServer.id).syncStatus).toBe("ok");
+    expect(stored(oauthServer.id).syncStatus).toBe("pending");
+    expect(core.scheduleSync).toHaveBeenCalledWith(oauthServer.id);
 
     await api.mcpServers.updateRemote({ id: oauthServer.id, endpointUrl: "https://server-b.example.com/mcp", authMode: "oauth2" });
     const moved = stored(oauthServer.id);

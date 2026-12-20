@@ -12,9 +12,12 @@ Options:
   --agent <NAME>     Name of the agent, e.g. codex    [env: MCP_MANAGER_AGENT]
   --project <KEY>    Project key; by default the git repository's name, the
                      same for all of its worktrees   [env: MCP_MANAGER_PROJECT]
+  --check            Test the gateway and start each assigned local server, then exit
+  --version          Print the bridge version
   -h, --help         Print this help`;
 
 export interface Options {
+    check?: boolean;
     /** Base URL of the mcp-manager instance, without a trailing slash or `/mcp`. */
     url: string;
     token: string;
@@ -28,7 +31,13 @@ export interface Options {
 /** A mistake in the command line or environment, with the usage text to print. */
 export class UsageError extends Error {}
 
-const FLAGS = { url: { type: "string" }, token: { type: "string" }, agent: { type: "string" }, project: { type: "string" } } as const;
+const FLAGS = {
+    url: { type: "string" },
+    token: { type: "string" },
+    agent: { type: "string" },
+    project: { type: "string" },
+    check: { type: "boolean" },
+} as const;
 
 /** Reads flags first and falls back to `MCP_MANAGER_*` environment variables. */
 export function parseOptions(args: string[], env: (name: string) => string | undefined): Options {
@@ -38,7 +47,9 @@ export function parseOptions(args: string[], env: (name: string) => string | und
             const flag = token.kind === "option" ? token.rawName : args[token.index];
             throw new UsageError(`Unknown option \`${flag}\`.\n\n${USAGE}`);
         }
-        if (token.value === undefined) throw new UsageError(`Option \`${token.rawName}\` needs a value.\n\n${USAGE}`);
+        if (token.name === "check") {
+            if (token.value !== undefined) throw new UsageError(`Option \`--check\` takes no value.\n\n${USAGE}`);
+        } else if (token.value === undefined) throw new UsageError(`Option \`${token.rawName}\` needs a value.\n\n${USAGE}`);
     }
 
     const setting = (flag: keyof typeof FLAGS, name: string): string | null => {
@@ -58,6 +69,7 @@ export function parseOptions(args: string[], env: (name: string) => string | und
     }
 
     return {
+        ...(values.check && { check: true }),
         url: normalizeBaseUrl(url),
         token,
         agent,

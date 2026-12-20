@@ -3,9 +3,9 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import { betterAuth } from "better-auth/minimal";
-import { and, eq, lt, ne } from "drizzle-orm";
+import { and, eq, isNull, lt, ne } from "drizzle-orm";
 import { z } from "zod";
-import { db, sessions, type User, userIdentities, users, verifications } from "../db";
+import { db, oauthFlows, sessions, type User, userIdentities, users, verifications } from "../db";
 import { env } from "../env";
 import { MAX_REQUEST_BYTES } from "../request";
 
@@ -39,7 +39,15 @@ function configureAuth() {
                     completeSSO: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ userId: z.string() }) }, async (ctx) => {
                         const adapter = ctx.context.internalAdapter;
                         const user = await adapter.findUserById(ctx.body.userId);
-                        if (!user) throw new Error("Unknown account");
+                        if (
+                            !user ||
+                            !db
+                                .select({ id: users.id })
+                                .from(users)
+                                .where(and(eq(users.id, Number(user.id)), isNull(users.disabledAt)))
+                                .get()
+                        )
+                            throw new Error("Unknown account");
                         const session = await adapter.createSession(user.id);
                         await setSessionCookie(ctx, { session, user });
                         return ctx.json({ success: true });
@@ -83,7 +91,7 @@ export async function sessionUser(request: Request): Promise<User | null> {
         db
             .select()
             .from(users)
-            .where(eq(users.id, Number(session.user.id)))
+            .where(and(eq(users.id, Number(session.user.id)), isNull(users.disabledAt)))
             .get() ?? null
     );
 }
@@ -110,4 +118,5 @@ export function pruneExpiredSessions(): void {
     const now = new Date();
     db.delete(sessions).where(lt(sessions.expiresAt, now)).run();
     db.delete(verifications).where(lt(verifications.expiresAt, now)).run();
+    db.delete(oauthFlows).where(lt(oauthFlows.expiresAt, now)).run();
 }

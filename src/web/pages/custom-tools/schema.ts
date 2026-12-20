@@ -16,7 +16,7 @@ let lastRowKey = 0;
 export const rowKey = () => String(++lastRowKey);
 
 export const DEFAULT_CODE = `export default async function (args, ctx) {
-  console.log("Running custom tool with args:", JSON.stringify(args));
+  console.log("Running custom tool");
   return { ok: true, echo: args };
 }
 `;
@@ -49,7 +49,7 @@ export default async function (args, ctx) {
   });
 
   if (!response.ok) {
-    throw new Error(\`YouTrack upload failed (HTTP \${response.status}): \${response.body}\`);
+    throw new Error(\`YouTrack upload failed (HTTP \${response.status})\`);
   }
 
   return {
@@ -82,8 +82,70 @@ export const YOUTRACK_TEMPLATE = {
             },
         },
         required: ["issue_id", "upload_id"],
-    } as Record<string, unknown>,
+    },
+    alias: "YOUTRACK_TOKEN",
 };
+
+export interface ToolTemplate {
+    name: string;
+    slug: string;
+    description: string;
+    allowedHosts: string;
+    schema: Record<string, unknown>;
+    code: string;
+    alias?: string;
+}
+
+export const TOOL_TEMPLATES: ToolTemplate[] = [
+    {
+        name: "GitHub repository",
+        slug: "github_repository",
+        description: "Read a public repository's description and open issue count.",
+        allowedHosts: "api.github.com",
+        schema: {
+            type: "object",
+            properties: {
+                owner: { type: "string", description: "Organization or user" },
+                repository: { type: "string", description: "Repository name" },
+            },
+            required: ["owner", "repository"],
+        },
+        code: `export default async function (args, ctx) {
+  const owner = encodeURIComponent(args.owner);
+  const repo = encodeURIComponent(args.repository);
+  const response = await ctx.fetch("https://api.github.com/repos/" + owner + "/" + repo, {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "mcp-manager" },
+  });
+  if (!response.ok) throw new Error("GitHub returned HTTP " + response.status);
+  const data = await response.json();
+  return { description: data.description, openIssues: data.open_issues_count };
+}
+`,
+    },
+    {
+        name: "Issue lookup with Basic auth",
+        slug: "issue_lookup",
+        description: "Look up an issue by its key using a service account.",
+        allowedHosts: "tickets.example.com",
+        alias: "API_TOKEN",
+        schema: {
+            type: "object",
+            properties: { issue: { type: "string", description: "Issue key, for example WEB-42" } },
+            required: ["issue"],
+        },
+        code: `export default async function (args, ctx) {
+  const url = "https://tickets.example.com/api/issues/" + encodeURIComponent(args.issue);
+  const response = await ctx.fetch(url, {
+    headers: { Authorization: ctx.basicAuth("bot", ctx.secret("API_TOKEN")) },
+  });
+  if (!response.ok) throw new Error("Issue lookup returned HTTP " + response.status);
+  const data = await response.json();
+  return { title: data.title, status: data.status };
+}
+`,
+    },
+    YOUTRACK_TEMPLATE,
+];
 
 /** The gateway name of a custom tool: `<prefix>__<slug>`, or the bare slug without a prefix. */
 export function exposedName(toolPrefix: string, slug: string): string {
@@ -111,15 +173,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 export function isBuilderCompatible(schema: Record<string, unknown>): boolean {
     if (schema.type !== undefined && schema.type !== "object") return false;
     if (Object.keys(schema).some((key) => !BUILDER_ROOT_KEYS.has(key))) return false;
-    if (schema.properties === undefined) return true;
-    if (!isRecord(schema.properties)) return false;
+    const properties = schema.properties === undefined ? {} : schema.properties;
+    if (!isRecord(properties)) return false;
+    if (
+        schema.required !== undefined &&
+        (!Array.isArray(schema.required) || !schema.required.every((name) => typeof name === "string" && Object.hasOwn(properties, name)))
+    )
+        return false;
 
-    return Object.values(schema.properties).every(
+    return Object.values(properties).every(
         (definition) =>
             isRecord(definition) &&
             Object.keys(definition).every((key) => BUILDER_PROPERTY_KEYS.has(key)) &&
             typeof definition.type === "string" &&
-            BUILDER_TYPES.has(definition.type),
+            BUILDER_TYPES.has(definition.type) &&
+            (definition["x-mcp-upload"] === undefined || (definition["x-mcp-upload"] === true && definition.type === "string")),
     );
 }
 
@@ -144,7 +212,7 @@ export function schemaToParams(schema: Record<string, unknown>): BuilderParam[] 
 }
 
 export function paramsToSchemaJson(params: BuilderParam[]): string {
-    const properties: Record<string, Record<string, unknown>> = {};
+    const properties: Record<string, Record<string, unknown>> = Object.create(null);
     const required: string[] = [];
     for (const param of params) {
         const name = param.name.trim();

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { credentials, customTools, db, mcpAssignments, mcpServers, mcpTools } from "../src/server/db";
+import { credentials, customTools, db, mcpAssignments, mcpCatalogs, mcpServers, mcpTools } from "../src/server/db";
 import { sealPayload, staticSecretValue } from "../src/server/domain/credentials";
 import { setEnv } from "../src/server/env";
 import { resetGatewayLimits } from "../src/server/gateway/context";
@@ -543,4 +543,61 @@ test("an agent connects a real MCP server and uses it", async () => {
         await sessionPool.evictServer(server("tracker")!.id);
         await upstream.stop();
     }
+});
+
+test("ambiguous credential names cannot replace either secret, even with different casing", async () => {
+    const laptop = await agent();
+    for (const slug of ["ci-key", "ci-key-2"]) {
+        db.insert(credentials)
+            .values({
+                name: "CI Key",
+                slug,
+                userId: laptop.user.id,
+                kind: "static_secret",
+                secretPayload: sealPayload({ type: "static_secret", value: slug }),
+            })
+            .run();
+    }
+    for (const name of ["CI Key", "ci key", "CI_key"]) {
+        expect((await manage(laptop, "set_credential", { name, secret: "wrong" })).failed).toBe(true);
+    }
+    expect(
+        db
+            .select()
+            .from(credentials)
+            .all()
+            .map((row) => staticSecretValue(row)),
+    ).toEqual(["ci-key", "ci-key-2"]);
+    expect((await manage(laptop, "set_credential", { name: "ci-key-2", secret: "chosen" })).failed).toBe(false);
+    expect(
+        db
+            .select()
+            .from(credentials)
+            .all()
+            .map((row) => staticSecretValue(row)),
+    ).toEqual(["ci-key", "chosen"]);
+});
+
+test("an agent rotating a credential refreshes enabled remotes immediately and disabled ones when re-enabled", async () => {
+    const laptop = await agent();
+    await manage(laptop, "set_credential", { name: "Deploy Key", secret: "first" });
+    const credentialId = db.select().from(credentials).get()!.id;
+    const source = createServer(laptop.user, { credentialId, authMode: "bearer_token", syncStatus: "ok", offerPrompts: true });
+    const disabled = createServer(laptop.user, { credentialId, authMode: "bearer_token", syncStatus: "ok", isEnabled: false });
+    const local = createLocalServer(laptop.user, { credentialId, isEnabled: false });
+    const linked = createServer(laptop.user, { linkedServerId: source.id, isEnabled: false });
+    for (const previous of [source, disabled]) {
+        db.insert(mcpCatalogs)
+            .values({ mcpServerId: previous.id, userId: laptop.user.id, prompts: [{ name: "private" }], resources: [], templates: [] })
+            .run();
+    }
+    expect((await manage(laptop, "set_credential", { name: "Deploy Key", secret: "second" })).failed).toBeFalse();
+    expect(db.select().from(mcpCatalogs).all()).toEqual([]);
+    expect(server(source.slug)?.syncStatus).toBe("pending");
+    expect(server(disabled.slug)?.syncStatus).toBe("pending");
+    expect(core.scheduleSync.mock.calls).toEqual([[source.id]]);
+    for (const target of [local, linked, disabled, disabled]) {
+        expect((await manage(laptop, "set_server_enabled", { server: target.slug, enabled: true })).failed).toBeFalse();
+    }
+    expect(core.scheduleSync.mock.calls).toEqual([[source.id], [disabled.id]]);
 });

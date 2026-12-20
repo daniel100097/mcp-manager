@@ -1,6 +1,6 @@
 {
     "name": "mcp-manager",
-    "version": "0.15.0",
+    "version": "0.16.0",
     "private": true,
     "type": "module",
     "scripts": {
@@ -17,7 +17,6 @@
         "check:fix": "biome check --write ."
     },
     "dependencies": {
-        "@hookform/resolvers": "^7.0.16",
         "@jitl/quickjs-singlefile-mjs-release-sync": "^0.32.0",
         "@modelcontextprotocol/client": "^2.5.0",
         "@modelcontextprotocol/server": "^2.5.0",
@@ -38,7 +37,6 @@
         "rate-limiter-flexible": "^11.7.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
-        "react-hook-form": "^7.93.0",
         "react-router": "^8.5.4",
         "sonner": "^2.0.8",
         "superjson": "^2.2.7",

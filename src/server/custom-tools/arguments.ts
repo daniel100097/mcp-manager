@@ -1,64 +1,33 @@
-import Ajv from "ajv";
+import Ajv, { MissingRefError } from "ajv";
 import Ajv2019 from "ajv/dist/2019";
 import Ajv2020 from "ajv/dist/2020";
+import { configError, JsToolError, type SandboxJob, type SchemaJob } from "./job";
 
 const MAX_REPORTED_ERRORS = 5;
 
-/** Rejects JSON Schemas that reference anything outside themselves (`$ref` not starting with `#/`). Returns the problem or null. */
-export function rejectExternalSchemaRefs(schema: unknown): string | null {
-    if (Array.isArray(schema)) {
-        for (const item of schema) {
-            const problem = rejectExternalSchemaRefs(item);
-            if (problem) return problem;
-        }
-        return null;
-    }
-    if (schema === null || typeof schema !== "object") return null;
-
-    const fields = schema as Record<string, unknown>;
-    if ("$ref" in fields) {
-        const ref = fields.$ref;
-        if (typeof ref !== "string") return "`$ref` must be a local JSON Pointer string starting with `#/`.";
-        if (ref !== "#" && !ref.startsWith("#/")) {
-            return `External \`$ref\` \`${ref}\` is not allowed; only local \`#/...\` references are permitted.`;
-        }
-    }
-    for (const value of Object.values(fields)) {
-        const problem = rejectExternalSchemaRefs(value);
-        if (problem) return problem;
-    }
-    return null;
-}
-
-/** The validator for the JSON Schema dialect a schema declares. Tools that declare none use 2020-12, as MCP does. */
-function validatorFor(schema: Record<string, unknown>) {
-    const dialect = typeof schema.$schema === "string" ? schema.$schema : "";
-    const options = { strict: false, allErrors: true, validateFormats: false } as const;
-
-    if (dialect.includes("draft-07") || dialect.includes("draft-06") || dialect.includes("draft-04")) return new Ajv(options);
-    if (dialect.includes("2019-09")) return new Ajv2019(options);
-    return new Ajv2020(options);
-}
-
-/**
- * Checks tool arguments against the tool's input schema. Returns what is wrong, or null.
- *
- * A schema that cannot be used (one with outside references, which are never fetched, or one that does
- * not compile) is skipped: the server that published it is the one to judge its arguments.
- */
-export function validateArguments(schema: Record<string, unknown>, args: Record<string, unknown>): string | null {
-    if (rejectExternalSchemaRefs(schema) !== null) return null;
-
+/** Only synchronous compilation is allowed. Ajv resolves references inside the schema without fetching anything. */
+export function checkArguments(job: SchemaJob | SandboxJob): void {
+    const { inputSchema, args } = job;
+    const upstream = !("code" in job) && args !== undefined;
+    const draft = typeof inputSchema.$schema === "string" ? inputSchema.$schema : "";
+    const Validator = /draft-0[467]/.test(draft) ? Ajv : draft.includes("2019-09") ? Ajv2019 : Ajv2020;
     let validate: ReturnType<Ajv["compile"]>;
     try {
-        validate = validatorFor(schema).compile(schema);
-    } catch {
-        return null;
+        validate = new Validator({ strict: false, allErrors: !upstream, validateFormats: false }).compile(inputSchema);
+        if ("$async" in validate) throw new Error("Async JSON Schemas are not supported.");
+    } catch (error) {
+        // A server whose schema the tester cannot compile still gets to validate its own arguments.
+        if (upstream) return;
+        if (error instanceof MissingRefError && !error.missingRef.startsWith("#")) {
+            throw configError(`External \`$ref\` \`${error.missingRef}\` is not allowed; only local \`#/...\` references are permitted.`);
+        }
+        throw configError(error instanceof Error ? error.message : "Invalid JSON Schema definition.");
     }
-    if (validate(args)) return null;
+    if (args === undefined || validate(args)) return;
 
-    return (validate.errors ?? [])
+    const problem = (validate.errors ?? [])
         .slice(0, MAX_REPORTED_ERRORS)
         .map((error) => `${error.instancePath || "arguments"} ${error.message ?? "is invalid"}`)
         .join("; ");
+    throw new JsToolError("invalid_arguments", `Argument validation failed: ${problem}`);
 }

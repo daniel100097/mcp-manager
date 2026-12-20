@@ -8,6 +8,7 @@ import {
     type QuickJSHandle,
     type QuickJSRuntime,
 } from "quickjs-emscripten-core";
+import { isUploadMimeType } from "../domain/custom-tools";
 import type { ResolvedUploadFile } from "../uploads/service";
 import {
     httpsUrlOnAllowlist,
@@ -17,24 +18,32 @@ import {
     stripUrlQueryParams,
     validateOutboundUrl,
 } from "../upstream/ssrf";
-import { rejectExternalSchemaRefs, validateArguments } from "./arguments";
+import { checkArguments } from "./arguments";
 import {
-    configError,
     JsToolError,
-    type JsToolExecutionResult,
     runtimeError,
     type SandboxJob,
     type SandboxMessage,
+    type SchemaJob,
+    type SerializedResult,
     timeoutError,
 } from "./job";
 
 const MAX_FETCH_CALLS = 10;
+const MAX_FETCH_REQUEST_BYTES = 4 * 1024 * 1024;
+const MAX_FETCH_HEADER_BYTES = 64 * 1024;
+const MAX_MULTIPART_FIELDS = 100;
+const MAX_FORWARDED_UPLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_FETCH_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_RESULT_BYTES = 4 * 1024 * 1024;
+const MAX_RESULT_DEPTH = 32;
+const MAX_PRETTY_BYTES = 64 * 1024;
+const MAX_ERROR_BYTES = 16 * 1024;
 const MAX_CONSOLE_BYTES = 16 * 1024;
 const MAX_BASIC_AUTH_HANDLES = 16;
 const MAX_BASIC_AUTH_USERNAME_BYTES = 256;
 const MIN_SCRUB_SECRET_LEN = 6;
-// Leave enough of the worker thread stack for WebAssembly to unwind a recursion error.
+// Leave enough of the stack for WebAssembly to unwind a recursion error.
 const MAX_STACK_BYTES = 128 * 1024;
 /** What the sandbox's WebAssembly module needs before the tool has allocated anything. */
 const WASM_BASELINE_PAGES = 256;
@@ -42,7 +51,7 @@ const WASM_PAGES_PER_MB = 16;
 const FORBIDDEN_HEADERS = ["host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "te", "upgrade", "expect"];
 
 function send(message: SandboxMessage) {
-    self.postMessage(message);
+    process.send!(message);
 }
 
 interface ResolvedSecret {
@@ -71,13 +80,26 @@ function scrubString(input: string, patterns: string[]): string {
     return out;
 }
 
-function scrubJson(value: unknown, patterns: string[]): unknown {
+function scrubJson(value: unknown, patterns: string[], depth = 0): unknown {
+    if (depth > MAX_RESULT_DEPTH) throw runtimeError(`Result exceeds the maximum nesting depth of ${MAX_RESULT_DEPTH}.`);
     if (typeof value === "string") return scrubString(value, patterns);
-    if (Array.isArray(value)) return value.map((item) => scrubJson(item, patterns));
+    if (Array.isArray(value)) return value.map((item) => scrubJson(item, patterns, depth + 1));
     if (value !== null && typeof value === "object") {
-        return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrubString(key, patterns), scrubJson(item, patterns)]));
+        return Object.fromEntries(
+            Object.entries(value).map(([key, item]) => [scrubString(key, patterns), scrubJson(item, patterns, depth + 1)]),
+        );
     }
     return value;
+}
+
+/** Deep indentation can turn a few kilobytes into megabytes. Format only small, shallow results here. */
+function formatResult(json: string, patterns: string[]): string {
+    if (Buffer.byteLength(json) > MAX_RESULT_BYTES) throw runtimeError("Result exceeds the 4 MB size limit.");
+    const value = scrubJson(JSON.parse(json), patterns);
+    const compact = JSON.stringify(value);
+    const bytes = Buffer.byteLength(compact);
+    if (bytes > MAX_RESULT_BYTES) throw runtimeError("Result exceeds the 4 MB size limit.");
+    return bytes <= MAX_PRETTY_BYTES ? JSON.stringify(value, null, 2) : compact;
 }
 
 function truncateUtf8(text: string, maxBytes: number): string {
@@ -94,6 +116,7 @@ const isLoopbackHttp = (url: URL) => url.protocol === "http:" && (url.hostname =
 class HostState {
     timedOut = false;
     fetchCount = 0;
+    forwardedUploadBytes = 0;
     console = "";
     consoleBytes = 0;
     readonly aliasToHandle = new Map<string, string>();
@@ -216,6 +239,7 @@ function parseFetchPayload(requestJson: string): FetchPayload {
 
     let multipart: MultipartField[] | null = null;
     if (Array.isArray(raw.multipart)) {
+        if (raw.multipart.length > MAX_MULTIPART_FIELDS) throw new Error(`Maximum of ${MAX_MULTIPART_FIELDS} multipart fields exceeded`);
         multipart = raw.multipart.map((part: Record<string, unknown> | null) => {
             if (part === null || typeof part !== "object" || typeof part.name !== "string") {
                 throw new Error("Invalid ctx.fetch options: every multipart field needs a name");
@@ -244,6 +268,53 @@ interface FetchResult {
     status: number;
     headers: Record<string, string>;
     body: string;
+}
+
+/** Bun buffers FormData in full, even for Bun.file() parts. Stream the headers and files one at a time. */
+function multipartBody(state: HostState, fields: MultipartField[], headers: Headers, usedUploads: string[]) {
+    const boundary = `----mcpm-${randomBytes(24).toString("hex")}`;
+    const quote = (value: string) => value.replaceAll("\r", "%0D").replaceAll("\n", "%0A").replaceAll('"', "%22");
+    let bytes = 0;
+    const parts = fields.map((part) => {
+        const prefix = `--${boundary}\r\nContent-Disposition: form-data; name="${quote(part.name)}"`;
+        if (part.uploadId === undefined) return { header: `${prefix}\r\n\r\n${part.value ?? ""}` };
+
+        const upload = state.uploads.get(part.uploadId);
+        if (!upload) throw new Error(`Staged upload \`${part.uploadId}\` was not found, has expired, or has not finished uploading`);
+        if (usedUploads.includes(part.uploadId)) throw new Error("An upload may only appear once per multipart request");
+        const mimeType = part.mimeType ?? upload.mimeType;
+        if (!isUploadMimeType(mimeType)) throw new Error(`Invalid upload MIME type \`${mimeType}\``);
+        usedUploads.push(part.uploadId);
+        bytes += upload.sizeBytes;
+        const filename = quote(part.filename ?? upload.filename);
+        return { header: `${prefix}; filename="${filename}"\r\nContent-Type: ${mimeType}\r\n\r\n`, upload };
+    });
+
+    if (state.forwardedUploadBytes + bytes > MAX_FORWARDED_UPLOAD_BYTES) {
+        throw new Error("Multipart uploads exceed the 200 MB per-invocation limit");
+    }
+    state.forwardedUploadBytes += bytes;
+    headers.set("content-type", `multipart/form-data; boundary=${boundary}`);
+
+    async function* body() {
+        for (const part of parts) {
+            yield Buffer.from(part.header);
+            if (part.upload) yield* Bun.file(part.upload.diskPath).stream();
+            yield Buffer.from("\r\n");
+        }
+        yield Buffer.from(`--${boundary}--\r\n`);
+    }
+    const chunks = body();
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            const chunk = await chunks.next();
+            if (chunk.done) controller.close();
+            else controller.enqueue(chunk.value);
+        },
+        async cancel() {
+            await chunks.return();
+        },
+    });
 }
 
 /** Checks one `ctx.fetch` call against every rule and builds the request it stands for. @throws Error with a message for the tool */
@@ -280,6 +351,7 @@ function prepareFetch(state: HostState, payload: FetchPayload) {
     if (!/^[A-Z]+$/.test(payload.method)) throw new Error(`Invalid HTTP method \`${payload.method}\``);
 
     const headers = new Headers();
+    let headerBytes = 0;
     for (const [rawName, rawValue] of Object.entries(payload.headers)) {
         const name = rawName.trim().toLowerCase();
         if (FORBIDDEN_HEADERS.includes(name)) throw new Error(`Header \`${rawName}\` is forbidden in ctx.fetch()`);
@@ -293,13 +365,20 @@ function prepareFetch(state: HostState, payload: FetchPayload) {
             }
         }
 
+        headerBytes += Buffer.byteLength(name) + Buffer.byteLength(rawValue);
+        if (headerBytes > MAX_FETCH_HEADER_BYTES) throw new Error("ctx.fetch() headers exceed the 64 KB size limit");
         let value = rawValue;
         for (const [handle, secret] of state.handleToSecret) {
             if (!value.includes(handle)) continue;
             if (!state.allows(url, secret.allowedHosts)) {
                 throw new Error(`Credential cannot be sent to host \`${url.hostname}\` (not in credential's allowed_hosts)`);
             }
-            value = value.replaceAll(handle, secret.plaintext);
+            const growth = Buffer.byteLength(secret.plaintext) - handle.length;
+            value = value.replaceAll(handle, () => {
+                headerBytes += growth;
+                if (headerBytes > MAX_FETCH_HEADER_BYTES) throw new Error("ctx.fetch() headers exceed the 64 KB size limit");
+                return secret.plaintext;
+            });
         }
 
         if (!/^[\w!#$%&'*+.^`|~-]+$/.test(name)) throw new Error(`Invalid header name \`${rawName}\``);
@@ -310,28 +389,10 @@ function prepareFetch(state: HostState, payload: FetchPayload) {
         }
     }
 
-    let body: FormData | string | undefined;
+    let body: ReadableStream<Uint8Array> | string | undefined;
     const usedUploads: string[] = [];
     if (payload.multipart && payload.multipart.length > 0) {
-        const form = new FormData();
-        for (const part of payload.multipart) {
-            if (part.uploadId === undefined) {
-                form.append(part.name, part.value ?? "");
-                continue;
-            }
-            const upload = state.uploads.get(part.uploadId);
-            if (!upload) {
-                throw new Error(`Staged upload \`${part.uploadId}\` was not found, has expired, or has not finished uploading`);
-            }
-            const mimeType = part.mimeType ?? upload.mimeType;
-            if (!/^[\w.+-]+\/[\w.+-]+$/.test(mimeType)) throw new Error(`Invalid upload MIME type \`${mimeType}\``);
-
-            // A file on disk is sent from there, without passing through the sandbox or this process's heap.
-            form.append(part.name, Bun.file(upload.diskPath, { type: mimeType }), part.filename ?? upload.filename);
-            usedUploads.push(part.uploadId);
-        }
-        body = form;
-        headers.delete("content-type");
+        body = multipartBody(state, payload.multipart, headers, usedUploads);
     } else if (payload.body !== null) {
         body = payload.body;
     }
@@ -370,6 +431,7 @@ async function hostFetch(state: HostState, requestJson: string, cancelled: Abort
         throw new Error("Custom tool execution deadline exceeded");
     }
 
+    if (Buffer.byteLength(requestJson) > MAX_FETCH_REQUEST_BYTES) throw new Error("ctx.fetch() options exceed the 4 MB size limit");
     const request = prepareFetch(state, parseFetchPayload(requestJson));
     const deadline = AbortSignal.timeout(remaining);
 
@@ -650,13 +712,8 @@ class Sandbox {
     }
 }
 
-async function execute(job: SandboxJob): Promise<JsToolExecutionResult> {
+async function execute(job: SandboxJob): Promise<SerializedResult> {
     const { started, timeoutMs, memoryLimitMb, args } = job;
-    const externalRef = rejectExternalSchemaRefs(job.inputSchema);
-    if (externalRef) throw configError(externalRef);
-    const invalid = validateArguments(job.inputSchema, args);
-    if (invalid) throw new JsToolError("invalid_arguments", `Argument validation failed: ${invalid}`);
-
     const state = new HostState(started + timeoutMs, job.allowLoopback, job.allowedHosts, job.uploads);
     for (const [alias, secret] of job.secrets) state.bindSecret(alias, secret);
     let sandbox: Sandbox | undefined;
@@ -666,7 +723,7 @@ async function execute(job: SandboxJob): Promise<JsToolExecutionResult> {
         if (state.timedOut) throw timeoutError(timeoutMs);
 
         return {
-            value: scrubJson(JSON.parse(json), state.scrubPatterns),
+            json: formatResult(json, state.scrubPatterns),
             consoleOutput: state.console ? scrubString(state.console, state.scrubPatterns) : null,
             durationMs: Date.now() - started,
         };
@@ -679,11 +736,14 @@ async function execute(job: SandboxJob): Promise<JsToolExecutionResult> {
     }
 }
 
-self.onmessage = async ({ data }: MessageEvent<SandboxJob>) => {
+process.on("disconnect", () => process.exit(0));
+process.on("message", async (job: SandboxJob | SchemaJob) => {
     try {
-        send({ type: "result", result: await execute(data) });
+        checkArguments(job);
+        if ("code" in job) send({ type: "result", result: await execute(job) });
+        else send({ type: "validated" });
     } catch (error) {
-        if (error instanceof JsToolError) send({ type: "error", kind: error.kind, message: error.message });
+        if (error instanceof JsToolError) send({ type: "error", kind: error.kind, message: truncateUtf8(error.message, MAX_ERROR_BYTES) });
         else send({ type: "error", kind: "internal", message: "Custom tool worker failed" });
     }
-};
+});

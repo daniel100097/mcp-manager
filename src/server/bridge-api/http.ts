@@ -1,12 +1,14 @@
 import { json, type RequestInfo } from "../request";
 import { notFound } from "./responses";
-import { listLocalServers, reportServerTools } from "./servers";
+import { listLocalServers, reportServerTools, revision, whoAmI } from "./servers";
 import { closeToolCall, openToolCall } from "./tool-calls";
 
 type Handler = (request: Request, info: RequestInfo, id: number) => Response | Promise<Response>;
 
 const ROUTES: { method: string; path: RegExp; handle: Handler }[] = [
     { method: "GET", path: /^servers$/, handle: listLocalServers },
+    { method: "GET", path: /^revision$/, handle: revision },
+    { method: "GET", path: /^whoami$/, handle: whoAmI },
     { method: "PUT", path: /^servers\/(\d+)\/tools$/, handle: reportServerTools },
     { method: "POST", path: /^tool-calls$/, handle: openToolCall },
     { method: "PATCH", path: /^tool-calls\/(\d+)$/, handle: closeToolCall },

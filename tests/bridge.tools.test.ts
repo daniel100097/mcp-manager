@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseOptions } from "../src/bridge/options";
 import { Remote } from "../src/bridge/remote";
 import { Bridge } from "../src/bridge/server";
+import { matchesResourceTemplate } from "../src/server/domain/mcp";
 import { ECHO_SERVER, echoLaunch, eventually, FakeRemote, isAlive, TOKEN, textOf } from "./helpers.bridge";
 
 let remote: FakeRemote;
@@ -34,6 +35,17 @@ async function connect(): Promise<Bridge> {
 const names = (tools: { name: string }[]) => tools.map((tool) => tool.name);
 
 const pidFrom = (file: string) => Number(readFileSync(file, "utf8"));
+
+test("resource reads stay within a declared template with bounded, unambiguous parameters", () => {
+    expect(matchesResourceTemplate("doc://notes/{folder}/{file}{?lang,rev}", "doc://notes/team/guide?lang=en&rev=1")).toBe(true);
+    expect(matchesResourceTemplate("doc://notes/{+path}", "doc://notes/team/guide")).toBe(true);
+    expect(matchesResourceTemplate("doc://notes/{id}", "doc://notes/team/guide")).toBe(false);
+    expect(matchesResourceTemplate("doc://notes/{+path}", "doc://notes/%2e%2e/private")).toBe(false);
+    expect(matchesResourceTemplate("doc://notes/{id}", "doc://notes/secret%2Fname")).toBe(false);
+    expect(matchesResourceTemplate("{+uri}", "file:///etc/hosts")).toBe(false);
+    expect(matchesResourceTemplate("doc://notes/{a}{b}", "doc://notes/test")).toBe(false);
+    expect(matchesResourceTemplate("doc://notes/{id", "doc://notes/test")).toBe(false);
+});
 
 test("bridge runs assigned local servers under remote policy and audit", async () => {
     remote.servers = [echoLaunch(1, "echo"), echoLaunch(2, "broken", { command: "/nonexistent/mcp-server", args: [] })];
@@ -215,7 +227,7 @@ test("bridge launches local servers with their arguments, environment and workin
     // Like a command typed into this shell, the server also sees the environment the bridge was started in.
     const startedAs = JSON.parse(textOf(await bridge.call({ name: "echo" })));
     delete process.env.MCPM_BRIDGE_TEST_INHERITED;
-    expect(startedAs).toEqual({ cwd: scratch, args: ["--verbose", "two words"], inherited: "from the shell" });
+    expect(startedAs).toEqual({ cwd: scratch, args: ["--verbose", "two words"], inherited: "from the shell", managerEnv: {} });
 });
 
 test("bridge restarts a local server whose definition changed", async () => {

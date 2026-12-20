@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { TRPCError } from "@trpc/server";
 import { and, asc, count, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { z } from "zod";
@@ -10,8 +11,11 @@ import {
     db,
     isUniqueViolation,
     type LocalServerConfig,
+    localToolDefinitions,
     type McpServer,
+    machines,
     mcpAssignments,
+    mcpCatalogs,
     mcpServers,
     mcpTools,
     type OAuthServerConfig,
@@ -19,7 +23,14 @@ import {
 } from "../db";
 import { placements } from "../domain/assignments";
 import { createStaticSecret, sealPayload } from "../domain/credentials";
-import { isLinkedServer, isLocalServer, isOfferedAsTemplate, isOfferedToOthers } from "../domain/policy";
+import {
+    isLinkedServer,
+    isLocalOnlyServer,
+    isLocalServer,
+    isOfferedAsTemplate,
+    isOfferedToOthers,
+    toolDescription,
+} from "../domain/policy";
 import { allowedHostsForEndpoint, normalizeServerSlug, slugifyCredential } from "../domain/slugs";
 import { env } from "../env";
 import { invalid, notFound, protectedProcedure, router } from "../trpc";
@@ -27,7 +38,18 @@ import { FORBIDDEN_CUSTOM_HEADERS, sessionPool, UpstreamMcpError } from "../upst
 import { startOAuthFlow } from "../upstream/oauth";
 import { publicHttpsBaseUrl, validateOutboundUrl } from "../upstream/ssrf";
 import { linkSharedServer, refreshToolNames, scheduleSync, syncLinkedServers, syncTools } from "../upstream/sync";
-import { clearableText, optionalText, ownedServer, publicServer, recordId, requiredText, staticCredentialOptions, toolRow } from "./shared";
+import {
+    clearableText,
+    definitionChange,
+    definitionRevision,
+    optionalText,
+    ownedServer,
+    publicServer,
+    recordId,
+    requiredText,
+    staticCredentialOptions,
+    toolRow,
+} from "./shared";
 
 const AUTH_MODES = ["none", "bearer_token", "custom_header", "query_param", "oauth2"] as const;
 const NEW_TOOLS_MODES = ["enable_all", "read_only_hint_only", "disable_all"] as const;
@@ -627,10 +649,27 @@ export const mcpServersRouter = router({
         const tools = db
             .select()
             .from(mcpTools)
-            .where(eq(mcpTools.mcpServerId, server.id))
+            .where(and(eq(mcpTools.mcpServerId, server.id), eq(mcpTools.userId, userId)))
             .orderBy(asc(mcpTools.isRemovedUpstream), asc(mcpTools.upstreamName))
             .all();
 
+        const reports = isLocalServer(server)
+            ? db
+                  .select({ report: localToolDefinitions, machineName: machines.name })
+                  .from(localToolDefinitions)
+                  .innerJoin(mcpTools, eq(mcpTools.id, localToolDefinitions.mcpToolId))
+                  .innerJoin(machines, eq(machines.id, localToolDefinitions.machineId))
+                  .where(
+                      and(
+                          eq(localToolDefinitions.userId, userId),
+                          eq(localToolDefinitions.isAvailable, true),
+                          eq(mcpTools.mcpServerId, server.id),
+                      ),
+                  )
+                  .orderBy(asc(machines.name))
+                  .all()
+            : [];
+        const byTool = Map.groupBy(reports, ({ report }) => report.mcpToolId);
         const attachedCredential =
             server.credentialId === null
                 ? undefined
@@ -651,7 +690,16 @@ export const mcpServersRouter = router({
 
         return {
             server: publicServer(server),
-            tools: tools.map(toolRow),
+            tools: tools.map((tool) => ({
+                ...toolRow(tool),
+                reports: (byTool.get(tool.id) ?? []).map(({ report, machineName }) => ({
+                    machineName,
+                    machineId: report.machineId,
+                    description: toolDescription(report.rawDefinition),
+                    readOnlyHint: report.rawDefinition.annotations?.readOnlyHint === true,
+                    change: definitionChange(report),
+                })),
+            })),
             credentials: staticCredentialOptions(userId),
             attachedCredential: attachedCredential ?? null,
             /** OAuth providers can only fetch this instance's client metadata from a public HTTPS address. */
@@ -754,6 +802,17 @@ export const mcpServersRouter = router({
                 if (input.oauthClientSecret) oauthClientSecret = encrypt(input.oauthClientSecret);
             }
 
+            const connectionChanged =
+                endpointChanged ||
+                mode !== server.authMode ||
+                !isDeepStrictEqual(authInjection, current) ||
+                staticCredential !== server.credentialId ||
+                oauthClientSecret !== undefined ||
+                !isDeepStrictEqual(oauthConfig, server.oauthConfig);
+            const needsSignIn = mode === "oauth2" && (!keepsOAuthCredential || resetOAuth);
+            const isEnabled = input.isEnabled ?? server.isEnabled;
+            const syncStatus = connectionChanged ? (needsSignIn ? "auth_required" : "pending") : server.syncStatus;
+
             db.transaction((tx) => {
                 const credentialId =
                     mode !== "oauth2"
@@ -771,14 +830,20 @@ export const mcpServersRouter = router({
                         authInjectionConfig: authInjection,
                         oauthConfig,
                         ...(oauthClientSecret === undefined ? {} : { oauthClientSecret }),
-                        isEnabled: input.isEnabled ?? server.isEnabled,
+                        isEnabled,
                         defaultNewToolsMode: input.defaultNewToolsMode ?? server.defaultNewToolsMode,
-                        syncStatus: resetOAuth && mode === "oauth2" ? "auth_required" : server.syncStatus,
+                        syncStatus,
+                        ...(connectionChanged && { lastSyncError: null }),
                         timeoutMs: input.timeoutMs ?? server.timeoutMs,
                     })
-                    .where(eq(mcpServers.id, server.id))
+                    .where(and(eq(mcpServers.id, server.id), eq(mcpServers.userId, userId)))
                     .run();
 
+                if (connectionChanged) {
+                    tx.delete(mcpCatalogs)
+                        .where(and(eq(mcpCatalogs.mcpServerId, server.id), eq(mcpCatalogs.userId, userId)))
+                        .run();
+                }
                 if (leavingOAuth && server.credentialId !== null) {
                     tx.delete(credentials).where(ownOAuthCredential(userId, server.credentialId)).run();
                 } else if (resetOAuth && credentialId !== null) {
@@ -794,6 +859,7 @@ export const mcpServersRouter = router({
             });
 
             await sessionPool.evictServer(server.id);
+            if (isEnabled && syncStatus === "pending" && (connectionChanged || !server.isEnabled)) scheduleSync(server.id);
             return { message: "MCP server updated." };
         }),
 
@@ -841,7 +907,13 @@ export const mcpServersRouter = router({
                         timeoutMs: input.timeoutMs ?? server.timeoutMs,
                         // A server that turns local-only must not leave the tools it reported earlier behind.
                         ...(becomesLocalOnly
-                            ? { syncStatus: "pending" as const, detectedProtocolVersion: null, lastSyncedAt: null, lastSyncError: null }
+                            ? {
+                                  holdChanges: false,
+                                  syncStatus: "pending" as const,
+                                  detectedProtocolVersion: null,
+                                  lastSyncedAt: null,
+                                  lastSyncError: null,
+                              }
                             : {}),
                     })
                     .where(eq(mcpServers.id, server.id))
@@ -876,8 +948,14 @@ export const mcpServersRouter = router({
     setEnabled: protectedProcedure.input(z.object({ id: recordId, isEnabled: z.boolean() })).mutation(async ({ ctx, input }) => {
         const server = ownedServer(ctx.user.id, input.id);
 
-        db.update(mcpServers).set({ isEnabled: input.isEnabled }).where(eq(mcpServers.id, server.id)).run();
-        if (!isLocalServer(server) && !isLinkedServer(server)) await sessionPool.evictServer(server.id);
+        db.update(mcpServers)
+            .set({ isEnabled: input.isEnabled })
+            .where(and(eq(mcpServers.id, server.id), eq(mcpServers.userId, ctx.user.id)))
+            .run();
+        if (!isLocalServer(server) && !isLinkedServer(server)) {
+            await sessionPool.evictServer(server.id);
+            if (input.isEnabled && !server.isEnabled && server.syncStatus === "pending") scheduleSync(server.id);
+        }
 
         return { message: "MCP server updated." };
     }),
@@ -950,6 +1028,73 @@ export const mcpServersRouter = router({
 
         return { ...outcome, message };
     }),
+
+    agentSettings: protectedProcedure
+        .input(
+            z.object({
+                id: recordId,
+                agentHint: optionalText(500),
+                holdChanges: z.boolean(),
+                offerPrompts: z.boolean(),
+                offerResources: z.boolean(),
+            }),
+        )
+        .mutation(({ ctx, input }) => {
+            const server = ownedServer(ctx.user.id, input.id);
+            if (isLinkedServer(server) && (input.offerPrompts || input.offerResources))
+                invalid("id", "Only the owner can publish this server's prompts and resources.");
+            if (isLocalOnlyServer(server) && input.holdChanges) invalid("holdChanges", "Local-only tools stay on the machine.");
+            const { id, ...settings } = input;
+            const catalogChanged =
+                !isLocalServer(server) && (input.offerPrompts !== server.offerPrompts || input.offerResources !== server.offerResources);
+            const refresh =
+                catalogChanged &&
+                (input.offerPrompts || input.offerResources || server.syncStatus === "pending") &&
+                server.syncStatus !== "auth_required";
+            db.transaction((tx) => {
+                tx.update(mcpServers)
+                    .set({ ...settings, ...(refresh && { syncStatus: "pending" as const, lastSyncError: null }) })
+                    .where(and(eq(mcpServers.id, id), eq(mcpServers.userId, ctx.user.id)))
+                    .run();
+                if (catalogChanged) {
+                    tx.delete(mcpCatalogs)
+                        .where(and(eq(mcpCatalogs.mcpServerId, id), eq(mcpCatalogs.userId, ctx.user.id)))
+                        .run();
+                }
+            });
+            if (refresh && server.isEnabled) scheduleSync(id);
+            return { message: "Agent settings saved." };
+        }),
+
+    approveDefinition: protectedProcedure
+        .input(z.object({ toolId: recordId, machineId: recordId.optional(), revision: z.string() }))
+        .mutation(({ ctx, input }) => {
+            const owned = and(eq(mcpTools.id, input.toolId), eq(mcpTools.userId, ctx.user.id));
+            const tool = db.select().from(mcpTools).where(owned).get();
+            if (!tool || tool.isRemovedUpstream) notFound("Change");
+            const local =
+                input.machineId === undefined
+                    ? undefined
+                    : and(
+                          eq(localToolDefinitions.userId, ctx.user.id),
+                          eq(localToolDefinitions.mcpToolId, tool.id),
+                          eq(localToolDefinitions.machineId, input.machineId),
+                          eq(localToolDefinitions.isAvailable, true),
+                      );
+            const report = local ? db.select().from(localToolDefinitions).where(local).get() : tool;
+            if (!report?.pendingDefinition) notFound("Change");
+            if (definitionRevision(report.pendingDefinition) !== input.revision) {
+                throw new TRPCError({ code: "CONFLICT", message: "This definition changed again. Refresh and review the latest version." });
+            }
+            const accepted = { rawDefinition: report.pendingDefinition, previousDefinition: report.rawDefinition, pendingDefinition: null };
+            if (local) {
+                db.update(localToolDefinitions).set(accepted).where(local).run();
+            } else {
+                db.update(mcpTools).set(accepted).where(owned).run();
+                syncLinkedServers(tool.mcpServerId);
+            }
+            return { message: "Definition approved." };
+        }),
 
     /** Switches one tool on or off on its server, for every machine and project alike. */
     setToolEnabled: protectedProcedure.input(z.object({ toolId: recordId, isEnabled: z.boolean() })).mutation(({ ctx, input }) => {

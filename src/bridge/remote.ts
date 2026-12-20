@@ -5,7 +5,14 @@ import { connectGateway, REQUEST_TIMEOUT_MS } from "./gateway";
 import { BRIDGE_NAME, BRIDGE_VERSION, describeError, type ToolDefinition } from "./mcp";
 import type { Options } from "./options";
 
-export class RemoteError extends Error {}
+export class RemoteError extends Error {
+    constructor(
+        message: string,
+        readonly status?: number,
+    ) {
+        super(message);
+    }
+}
 
 /** How to launch one local MCP server, as defined in the web UI for this machine. */
 export interface LocalServerLaunch {
@@ -20,6 +27,9 @@ export interface LocalServerLaunch {
     timeoutMs: number;
     /** The remote must learn neither this server's tools nor its calls. */
     localOnly: boolean;
+    agentHint?: string;
+    offerPrompts: boolean;
+    offerResources: boolean;
 }
 
 /** The remote's verdict on one call to a local tool. */
@@ -50,6 +60,9 @@ const AssignedServersSchema = z.object({
             cwd: z.string().nullish(),
             timeout_ms: id,
             local_only: z.boolean().default(false),
+            agent_hint: z.string().nullish(),
+            offer_prompts: z.boolean().default(false),
+            offer_resources: z.boolean().default(false),
         }),
     ),
 });
@@ -68,7 +81,7 @@ export class Remote {
     private constructor(
         private readonly baseUrl: string,
         private readonly headers: Record<string, string>,
-        private readonly gateway: Client,
+        readonly gateway: Client,
     ) {}
 
     static async connect(options: Options): Promise<Remote> {
@@ -92,11 +105,40 @@ export class Remote {
         }
     }
 
-    async callTool(call: CallToolRequestParams): Promise<CallToolResult> {
+    async callTool(call: CallToolRequestParams, signal?: AbortSignal): Promise<CallToolResult> {
         try {
-            return await this.gateway.callTool(call, { timeout: REQUEST_TIMEOUT_MS });
+            return await this.gateway.callTool(call, { timeout: REQUEST_TIMEOUT_MS, signal });
         } catch (error) {
             throw new RemoteError(`the gateway could not run the tool: ${describeError(error)}`);
+        }
+    }
+
+    /** Older gateways do not serve the change indicator or resolved identity. */
+    async revision(): Promise<string | null> {
+        try {
+            const result = await this.send("GET", "/bridge/revision", undefined, z.object({ revision: z.string() }));
+            return result.revision;
+        } catch (error) {
+            if (error instanceof RemoteError && error.status === 404) return null;
+            throw error;
+        }
+    }
+
+    async identity() {
+        try {
+            return await this.send(
+                "GET",
+                "/bridge/whoami",
+                undefined,
+                z.object({
+                    machine: z.string(),
+                    agent: z.string(),
+                    project: z.string().nullable(),
+                }),
+            );
+        } catch (error) {
+            if (error instanceof RemoteError && error.status === 404) return null;
+            throw error;
         }
     }
 
@@ -114,6 +156,9 @@ export class Remote {
             cwd: server.cwd ?? null,
             timeoutMs: server.timeout_ms,
             localOnly: server.local_only,
+            agentHint: server.agent_hint ?? undefined,
+            offerPrompts: server.offer_prompts,
+            offerResources: server.offer_resources,
         }));
     }
 
@@ -171,7 +216,7 @@ export class Remote {
             const rejection = await response.json().catch(() => null);
             const detail = [rejection?.error, rejection?.message].find((value) => typeof value === "string") ?? "request rejected";
             const status = [response.status, STATUS_CODES[response.status]].filter(Boolean).join(" ");
-            throw new RemoteError(`${this.baseUrl} answered ${status}: ${detail}`);
+            throw new RemoteError(`${this.baseUrl} answered ${status}: ${detail}`, response.status);
         }
 
         if (!schema) {

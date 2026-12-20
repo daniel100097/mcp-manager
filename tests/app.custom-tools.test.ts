@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
+import { ZodError } from "zod";
 import { customToolCredentials, customTools, db, mcpAssignments } from "../src/server/db";
 import { authorizeToolCall } from "../src/server/domain/policy";
 import { caller, createMachine, createUser } from "./helpers";
@@ -11,6 +12,7 @@ import {
     createTool,
     expectInvalid,
     expectNotFound,
+    failure,
     stubExecutionCore,
 } from "./helpers.app";
 
@@ -31,6 +33,13 @@ const newTool = (slug: string, overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
+/** What the form shows beside each field the input schema refuses. */
+async function shownBesideFields(call: Promise<unknown>): Promise<Record<string, string>> {
+    const { cause } = await failure(call);
+    expect(cause).toBeInstanceOf(ZodError);
+    return Object.fromEntries((cause as ZodError).issues.map((issue) => [issue.path.join("."), issue.message]));
+}
+
 test("custom tools are created with their code and schema exactly as written", async () => {
     const alice = await createUser();
     const api = caller(alice);
@@ -47,7 +56,6 @@ test("custom tools are created with their code and schema exactly as written", a
         api.customTools.create(newTool("bad_schema", { inputSchemaJson: '{"$ref": "https://evil.example/schema.json"}' })),
         "inputSchemaJson",
     );
-    expect(core.rejectExternalSchemaRefs).toHaveBeenCalledWith({ $ref: "https://evil.example/schema.json" });
     await expectInvalid(api.customTools.create(newTool("bad_schema", { inputSchemaJson: "{not json" })), "inputSchemaJson");
     await expectInvalid(api.customTools.create(newTool("bad_schema", { inputSchemaJson: "[]" })), "inputSchemaJson");
     await expectInvalid(api.customTools.create(newTool("bad_schema", { inputSchemaJson: '{"type":"no-such-type"}' })), "inputSchemaJson");
@@ -207,6 +215,98 @@ test("updating a custom tool changes what is given and replaces its bindings as 
     expect(bindings()).toEqual([]);
 });
 
+test("every field of a custom tool is bounded, and the form names each one that is wrong", async () => {
+    const user = await createUser();
+    const api = caller(user);
+    const credential = createCredential(user, { allowedHosts: ["api.example.com"] });
+    const bindings = (count: number) => Array.from({ length: count }, (_, i) => ({ alias: `KEY_${i}`, credentialId: credential.id }));
+    const schemaOf = (chars: number) => `{"type":"object","description":"${"d".repeat(chars - 34)}"}`;
+    expect(schemaOf(65_536)).toHaveLength(65_536);
+
+    expect(
+        await shownBesideFields(
+            api.customTools.create(newTool("bounded", { name: "n".repeat(121), description: "  ", timeoutMs: 999, memoryLimitMb: 65 })),
+        ),
+    ).toEqual({
+        name: "Name is required and must be at most 120 characters.",
+        description: "Description is required and must be at most 1000 characters.",
+        timeoutMs: "Timeout must be between 1,000 and 30,000 ms.",
+        memoryLimitMb: "Memory limit must be between 4 and 64 MB.",
+    });
+    expect(
+        await shownBesideFields(
+            api.customTools.create(
+                newTool("bounded", {
+                    allowedHosts: `${"a".repeat(4_093)}.com`,
+                    credentialBindings: bindings(17),
+                }),
+            ),
+        ),
+    ).toEqual({
+        allowedHosts: "Allowed hosts must be at most 4,096 characters.",
+        credentialBindings: "A custom tool can bind at most 16 credentials.",
+    });
+    expect(await expectInvalid(api.customTools.create(newTool("bounded", { inputSchemaJson: schemaOf(65_537) })), "inputSchemaJson")).toBe(
+        "Input schema must be at most 64 KB.",
+    );
+    expect(db.select().from(customTools).all()).toEqual([]);
+
+    const atTheLimits = {
+        name: "n".repeat(120),
+        description: "d".repeat(1000),
+        inputSchemaJson: schemaOf(65_536),
+        allowedHosts: "api.example.com",
+        timeoutMs: 30_000,
+        memoryLimitMb: 4,
+        credentialBindings: bindings(16),
+    };
+    const created = await api.customTools.create(newTool("bounded", atTheLimits));
+    expect(stored(created.id)).toMatchObject({
+        name: atTheLimits.name,
+        description: atTheLimits.description,
+        timeoutMs: 30_000,
+        memoryLimitMb: 4,
+    });
+    expect(db.select().from(customToolCredentials).all()).toHaveLength(16);
+
+    // An update is held to the same bounds, and keeps what it does not name.
+    expect(
+        await shownBesideFields(
+            api.customTools.update({
+                id: created.id,
+                name: " ",
+                description: "d".repeat(1001),
+                allowedHosts: `${"a".repeat(4_093)}.com`,
+                timeoutMs: 30_001,
+                memoryLimitMb: 3,
+                credentialBindings: bindings(17),
+            }),
+        ),
+    ).toEqual({
+        name: "Name is required and must be at most 120 characters.",
+        description: "Description is required and must be at most 1000 characters.",
+        allowedHosts: "Allowed hosts must be at most 4,096 characters.",
+        timeoutMs: "Timeout must be between 1,000 and 30,000 ms.",
+        memoryLimitMb: "Memory limit must be between 4 and 64 MB.",
+        credentialBindings: "A custom tool can bind at most 16 credentials.",
+    });
+    expect(await expectInvalid(api.customTools.update({ id: created.id, inputSchemaJson: schemaOf(65_537) }), "inputSchemaJson")).toBe(
+        "Input schema must be at most 64 KB.",
+    );
+    // The editor sends a saved schema back indented. The limit is on what is stored, so that still saves.
+    const indented = JSON.stringify(JSON.parse(schemaOf(65_536)), null, 4);
+    expect(indented.length).toBeGreaterThan(65_536);
+    await api.customTools.update({ id: created.id, inputSchemaJson: indented });
+    await api.customTools.update({ id: created.id, name: " Renamed ", memoryLimitMb: 64 });
+    expect(stored(created.id)).toMatchObject({
+        name: "Renamed",
+        description: atTheLimits.description,
+        timeoutMs: 30_000,
+        memoryLimitMb: 64,
+    });
+    expect(db.select().from(customToolCredentials).all()).toHaveLength(16);
+});
+
 test("custom tools take an optional prefix and never share a name with an MCP tool", async () => {
     const user = await createUser();
     const api = caller(user);
@@ -255,6 +355,7 @@ test("users cannot reach another user's custom tools", async () => {
 
     await expectNotFound(other.customTools.get({ id: tool.id }));
     await expectNotFound(other.customTools.update({ id: tool.id, name: "Hijacked", code: "export default () => 'pwned'" }));
+    await expectNotFound(other.customTools.update({ id: tool.id, inputSchemaJson: "{invalid json" }));
     await expectNotFound(other.customTools.delete({ id: tool.id }));
     expect((await other.customTools.list()).tools).toEqual([]);
     expect(stored(tool.id)).toMatchObject({ name: "Owner's", code: tool.code });

@@ -3,13 +3,13 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { KeyRound } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
-import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { KNOWN_AGENTS } from "@/components/app/connect-snippets";
 import { type CreatedToken, CreatedTokenBanner } from "@/components/app/created-token-banner";
 import { Field } from "@/components/app/field";
-import { MachineTokenRow } from "@/components/app/machine-token-row";
+import { MachineTokenList } from "@/components/app/machine-token-row";
 import { OptionalSelect } from "@/components/app/optional-select";
 import { PageHeader } from "@/components/app/page-header";
+import { TokenExpiry } from "@/components/app/token-expiry";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -38,10 +38,7 @@ export function TokensIndex() {
 
 function Tokens({ page }: { page: TokensPage }) {
     const { tokens, machines } = page;
-    const trpc = useTRPC();
     const [createdToken, setCreatedToken] = useState<CreatedToken | null>(null);
-    const [revokingToken, setRevokingToken] = useState<{ id: number; name: string } | null>(null);
-    const revoke = useMutation(trpc.tokens.revoke.mutationOptions({ ...useActionHandlers(), onSettled: () => setRevokingToken(null) }));
 
     return (
         <>
@@ -81,24 +78,10 @@ function Tokens({ page }: { page: TokensPage }) {
                     {tokens.length === 0 ? (
                         <p className="text-sm text-muted-foreground">No tokens issued yet.</p>
                     ) : (
-                        <div className="divide-y rounded-lg border">
-                            {tokens.map((token) => (
-                                <MachineTokenRow key={token.id} token={token} showMachine onRevoke={() => setRevokingToken(token)} />
-                            ))}
-                        </div>
+                        <MachineTokenList tokens={tokens} showMachine onCreated={setCreatedToken} />
                     )}
                 </CardContent>
             </Card>
-
-            <ConfirmDialog
-                open={revokingToken !== null}
-                title={`Revoke "${revokingToken?.name ?? "token"}"?`}
-                description="Any agent configured with this token will immediately lose access to the MCP gateway."
-                confirmLabel="Revoke token"
-                pending={revoke.isPending}
-                onConfirm={() => revokingToken && revoke.mutate({ id: revokingToken.id })}
-                onCancel={() => setRevokingToken(null)}
-            />
         </>
     );
 }
@@ -110,6 +93,7 @@ function CreateTokenForm({ page, onCreated }: { page: TokensPage; onCreated: (to
     const [name, setName] = useState("");
     const [agent, setAgent] = useState("");
     const [projectId, setProjectId] = useState("");
+    const [expiry, setExpiry] = useState("");
     // A token can only be locked to a project on its own machine.
     const machineProjects = projects.filter((project) => String(project.machineId) === machineId);
 
@@ -120,6 +104,7 @@ function CreateTokenForm({ page, onCreated }: { page: TokensPage; onCreated: (to
                     onCreated(token);
                     setName("");
                     setAgent("");
+                    setExpiry("");
                     setProjectId("");
                 },
             }),
@@ -139,11 +124,15 @@ function CreateTokenForm({ page, onCreated }: { page: TokensPage; onCreated: (to
             name,
             boundAgentSlug: agent || null,
             boundProjectId: projectId ? Number(projectId) : null,
+            expiresInDays: Number(expiry) || null,
         });
     };
 
     return (
-        <form onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1fr_auto] lg:items-end">
+        <form
+            onSubmit={submit}
+            className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 md:items-end xl:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto]"
+        >
             <Field label="Machine" error={errors.machineId}>
                 {(id) => (
                     <Select value={machineId} onValueChange={selectMachine}>
@@ -188,6 +177,7 @@ function CreateTokenForm({ page, onCreated }: { page: TokensPage; onCreated: (to
                     />
                 )}
             </Field>
+            <TokenExpiry value={expiry} onChange={setExpiry} error={errors.expiresInDays} />
             <Button type="submit" disabled={create.isPending}>
                 <KeyRound />
                 {create.isPending ? "Issuing…" : "Issue"}

@@ -1,4 +1,14 @@
-/** How the activity log is worded on the dashboard and the activity pages. */
+import type { ErrorKind } from "../../../server/db";
+
+export const ERROR_LABELS: Record<ErrorKind, string> = {
+    timeout: "Timeout",
+    auth_required: "Sign-in required",
+    upstream: "Upstream failure",
+    config: "Configuration",
+    tool_error: "Tool error",
+    internal: "Internal error",
+    cancelled: "Cancelled",
+};
 
 /** The agents that name themselves when they connect, as the activity filter lists them. */
 export const KNOWN_AGENTS = [
@@ -11,7 +21,7 @@ export const KNOWN_AGENTS = [
 ] as const;
 
 export function formatAgent(slug: string | null | undefined): string {
-    if (!slug) return "Unknown agent";
+    if (!slug || slug === "unknown") return "Unknown agent";
     const known = KNOWN_AGENTS.find((agent) => agent.slug === slug);
     if (known) return known.label;
     if (slug === "web-playground") return "Tool Tester";
@@ -51,7 +61,8 @@ export function groupByDay<T extends { createdAt: Date }>(entries: T[]): { day: 
 /** A server's name for its slug. The log keeps the slug, so a deleted server shows as that. */
 export function formatServer(slug: string | null, namesBySlug: Record<string, string>): string | null {
     if (!slug) return null;
-    return namesBySlug[slug] ?? (slug === "custom" ? "Custom" : slug);
+    if (Object.hasOwn(namesBySlug, slug)) return namesBySlug[slug]!;
+    return slug === "custom" ? "Custom" : slug;
 }
 
 /** "gateway", "bridge" or "web_playground" as words. */

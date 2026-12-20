@@ -1,9 +1,13 @@
+import { createHmac } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { credentials, db, type McpServer, mcpServers, type RawToolDefinition } from "../db";
 import { staticSecretValue } from "../domain/credentials";
 import { isAssigned, isLocalOnlyServer, isLocalServer, resolveLocalServers } from "../domain/policy";
+import { truncate } from "../domain/text";
+import { env } from "../env";
 import { killSwitchReason, policyInput, resolveGatewayContext } from "../gateway/context";
+import { offeredTools } from "../gateway/tools";
 import { json, type RequestInfo } from "../request";
 import { recordSyncError, saveListedTools } from "../upstream/sync";
 import { notFound, readJson, unprocessable } from "./responses";
@@ -38,6 +42,9 @@ function launchSettings(server: McpServer) {
         cwd: config.cwd ?? null,
         timeout_ms: server.timeoutMs,
         local_only: config.localOnly ?? false,
+        ...(server.agentHint && { agent_hint: server.agentHint }),
+        ...(server.offerPrompts && { offer_prompts: true }),
+        ...(server.offerResources && { offer_resources: true }),
     };
 }
 
@@ -53,6 +60,29 @@ export async function listLocalServers(request: Request, info: RequestInfo): Pro
               .filter((launch) => launch !== null);
 
     return json({ servers }, { headers: { "cache-control": "no-store" } });
+}
+
+export async function revision(request: Request, info: RequestInfo) {
+    const gateway = await resolveGatewayContext(request, info);
+    if (gateway instanceof Response) return gateway;
+    // Launch settings may contain low-entropy secrets. A keyed digest prevents offline guesses.
+    const state = killSwitchReason(gateway) ?? [
+        offeredTools({ ...gateway, viaBridge: true }),
+        resolveLocalServers(policyInput(gateway)).map(launchSettings),
+    ];
+    const revision = createHmac("sha256", env().appKey).update(JSON.stringify(state)).digest("hex");
+    return json({ revision }, { headers: { "cache-control": "no-store" } });
+}
+
+export async function whoAmI(request: Request, info: RequestInfo) {
+    const gateway = await resolveGatewayContext(request, info);
+    if (gateway instanceof Response) return gateway;
+    const stopped = killSwitchReason(gateway);
+    if (stopped) return json({ error: stopped }, { status: 403 });
+    return json(
+        { machine: gateway.machineName, agent: gateway.agentSlug, project: gateway.projectKey },
+        { headers: { "cache-control": "no-store" } },
+    );
 }
 
 /** What the bridge found after launching a local server: its tools, or why it failed to start. */
@@ -88,11 +118,11 @@ export async function reportServerTools(request: Request, info: RequestInfo, ser
 
     const { tools, protocol_version: protocolVersion, error } = report.data;
     if (typeof error === "string") {
-        const message = Array.from(error).slice(0, MAX_ERROR_CHARS).join("");
-        recordSyncError(server.id, `${gateway.machineName}: ${message}`);
+        saveListedTools(server, [], null, gateway.machineId);
+        recordSyncError(server.id, `${gateway.machineName}: ${truncate(error, MAX_ERROR_CHARS)}`);
         return json({ tool_count: 0 });
     }
     if (tools.length > MAX_REPORTED_TOOLS) return unprocessable(`A server may report at most ${MAX_REPORTED_TOOLS} tools.`);
 
-    return json({ tool_count: saveListedTools(server, tools as RawToolDefinition[], protocolVersion ?? null) });
+    return json({ tool_count: saveListedTools(server, tools as RawToolDefinition[], protocolVersion ?? null, gateway.machineId) });
 }

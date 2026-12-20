@@ -40,6 +40,8 @@ const FORM_TYPES = ["string", "number", "integer", "boolean"];
 // Radix has no empty item value, so leaving an optional enum unset gets a value no real option uses.
 const UNSET = "__unset__";
 
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
 function asInputString(value: unknown): string {
     if (typeof value === "string") return value;
     if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -115,23 +117,6 @@ interface StagedFile {
     sizeBytes: number;
 }
 
-/** Stages a file for a tool run, as `handleWebUpload` on the server takes it. Resolves to the upload's id. */
-async function stageUpload(file: File): Promise<{ uploadId: string } & StagedFile> {
-    const body = new FormData();
-    body.append("file", file);
-
-    const response = await fetch("/tool-executions/uploads", { method: "POST", body, headers: { accept: "application/json" } });
-    const data = (await response.json().catch(() => null)) as {
-        upload_id?: string;
-        filename?: string;
-        size_bytes?: number;
-        error?: string;
-    } | null;
-    if (!response.ok || !data?.upload_id) throw new Error(data?.error || `Upload failed with HTTP ${response.status}`);
-
-    return { uploadId: data.upload_id, filename: data.filename || file.name, sizeBytes: data.size_bytes ?? file.size };
-}
-
 function ResultBlock({ label, className, children }: { label: string; className: string; children: string }) {
     return (
         <div>
@@ -157,6 +142,7 @@ function ToolTester({ tool }: { tool: TestableTool }) {
     const [uploadError, setUploadError] = useState<string | null>(null);
 
     const run = useMutation(trpc.toolExecutions.run.mutationOptions());
+    const upload = useMutation(trpc.toolExecutions.upload.mutationOptions());
     const result = run.data;
     const error = uploadError ?? (run.error ? errorMessage(run.error) : null);
 
@@ -171,7 +157,12 @@ function ToolTester({ tool }: { tool: TestableTool }) {
         setUploadingField(fieldName);
         setUploadError(null);
         try {
-            const staged = await stageUpload(file);
+            // Past the server's request size cap the answer is an empty 413, which would show here as a JSON parse error.
+            if (file.size > MAX_UPLOAD_BYTES) throw new Error("File exceeds the 50 MB upload limit.");
+
+            const body = new FormData();
+            body.append("file", file);
+            const staged = await upload.mutateAsync(body);
             setValue(fieldName, staged.uploadId);
             setStagedFiles((current) => ({ ...current, [fieldName]: staged }));
         } catch (cause) {

@@ -229,9 +229,10 @@ export function identityProviderKey(provider: string): string {
     }
 }
 
-export type SsoRefusal = "email_unverified" | "account_unverified" | "registration_disabled" | "domain_not_allowed";
+export type SsoRefusal = "account_disabled" | "email_unverified" | "account_unverified" | "registration_disabled" | "domain_not_allowed";
 
 const REFUSALS: Record<SsoRefusal, string> = {
+    account_disabled: "This account is disabled.",
     email_unverified: "Your SSO provider did not confirm your email address.",
     account_unverified: "An unverified account with that email already exists. Sign in directly and link SSO in Account Settings.",
     registration_disabled: "New account registration is currently disabled.",
@@ -262,7 +263,7 @@ export function resolveOrRegisterSsoUser(provider: string, profile: SsoProfile):
     const providerKey = identityProviderKey(provider);
 
     const known = identityOwner(providerKey, profile.id);
-    if (known) return { user: known };
+    if (known) return known.disabledAt ? { refusal: "account_disabled" } : { user: known };
 
     const email = verifiedEmail(profile);
     if (!email) return { refusal: "email_unverified" };
@@ -270,6 +271,7 @@ export function resolveOrRegisterSsoUser(provider: string, profile: SsoProfile):
     const linkExisting = (user: User): { user: User } | { refusal: SsoRefusal } => {
         // An unverified local account is never linked by email, so an account someone registered with a
         // victim's address ahead of time can neither be handed to the victim nor taken over.
+        if (user.disabledAt) return { refusal: "account_disabled" };
         if (!user.emailVerifiedAt) return { refusal: "account_unverified" };
 
         if (!identityOwner(providerKey, profile.id)) {
@@ -304,7 +306,7 @@ export function resolveOrRegisterSsoUser(provider: string, profile: SsoProfile):
 
         // Two callbacks for the same person raced; the other one created the account.
         const raced = identityOwner(providerKey, profile.id);
-        if (raced) return { user: raced };
+        if (raced) return raced.disabledAt ? { refusal: "account_disabled" } : { user: raced };
         const sameEmail = db.select().from(users).where(eq(users.email, email)).get();
         if (sameEmail) return linkExisting(sameEmail);
         throw error;

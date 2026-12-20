@@ -54,13 +54,13 @@ export function caller(user: User | null = null) {
 }
 
 /** Like `caller`, and also gives the headers a call adds to the HTTP response, such as `Set-Cookie`. */
-export function callerWithHeaders(user: User | null = null, cookie?: string) {
+export function callerWithHeaders(user: User | null = null, cookie?: string, clientIp = "127.0.0.1") {
     const responseHeaders = new Headers();
     const api = appRouter.createCaller({
         request: new Request("http://localhost:8000/trpc", { headers: cookie ? { cookie: cookie.split(";")[0]! } : {} }),
         responseHeaders,
         user,
-        clientIp: "127.0.0.1",
+        clientIp,
     });
     return { api, responseHeaders };
 }

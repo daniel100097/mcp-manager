@@ -40,9 +40,11 @@ export class LocalServers {
     private starting: Client | null = null;
     private stopped = false;
 
+    constructor(private readonly onToolsChanged: () => void) {}
+
     /** Starts, restarts and stops child servers until they match what the remote assigns to this machine. */
-    sync(remote: Remote): Promise<void> {
-        return this.oneSyncAtATime(() => this.reconcile(remote));
+    sync(remote: Remote, assigned?: LocalServerLaunch[]): Promise<void> {
+        return this.oneSyncAtATime(() => this.reconcile(remote, assigned));
     }
 
     /**
@@ -60,6 +62,12 @@ export class LocalServers {
         this.stopped = true;
         for (const id of [...this.running.keys()]) this.stop(id);
         await Promise.all([...this.stopping, this.starting?.close().catch(() => {})]);
+    }
+
+    catalogSources() {
+        return [...this.running.values()]
+            .filter(({ launch, isClosed }) => (launch.offerPrompts || launch.offerResources) && !isClosed())
+            .map(({ launch, client }) => ({ launch, client, timeout: launch.timeoutMs }));
     }
 
     /**
@@ -90,15 +98,25 @@ export class LocalServers {
         return server !== undefined && !server.isClosed();
     }
 
-    async call(serverId: number, tool: string, args: Record<string, unknown> | undefined, timeoutMs: number): Promise<CallToolResult> {
+    async call(
+        serverId: number,
+        tool: string,
+        args: Record<string, unknown> | undefined,
+        timeoutMs: number,
+        localOnly: boolean,
+        signal?: AbortSignal,
+    ): Promise<CallToolResult> {
         const server = this.running.get(serverId);
-        if (!server) throw new LocalCallError("The local MCP server for this tool is not running on this machine.");
+        if (!server || server.isClosed() || server.launch.localOnly !== localOnly || !server.tools.some((item) => item.name === tool)) {
+            throw new LocalCallError("The local MCP server for this tool is not running on this machine.");
+        }
 
         try {
             return await server.client.callTool(
                 { name: tool, arguments: args },
                 {
                     timeout: timeoutMs,
+                    signal,
                 },
             );
         } catch (error) {
@@ -114,13 +132,36 @@ export class LocalServers {
         return this.syncing;
     }
 
-    private async reconcile(remote: Remote): Promise<void> {
+    private clientFor(launch: LocalServerLaunch, remote: Remote): Client {
+        const onChanged = (error: Error | null, tools: ToolDefinition[] | null) => {
+            if (error || !tools) {
+                log(`could not refresh tools of \`${launch.slug}\``);
+                return;
+            }
+            void this.oneSyncAtATime(async () => {
+                // A notification from a replaced process cannot change its successor's tools.
+                const current = this.running.get(launch.id);
+                if (current?.client !== client || current.isClosed()) return;
+                current.tools = tools;
+                await reportTools(remote, current);
+                this.onToolsChanged();
+            });
+        };
+        const client = new Client(
+            { name: BRIDGE_NAME, version: BRIDGE_VERSION },
+            { versionNegotiation: { mode: "auto", probe: { timeoutMs: 2000 } }, listChanged: { tools: { onChanged } } },
+        );
+        return client;
+    }
+
+    private async reconcile(remote: Remote, assigned?: LocalServerLaunch[]): Promise<void> {
         let launches: LocalServerLaunch[];
         try {
-            launches = await remote.localServers();
+            launches = assigned ?? (await remote.localServers());
         } catch (error) {
             log(`could not load local servers: ${describeError(error)}`);
-            return;
+            // A revoked token or a failed refresh must not leave a cached assignment usable.
+            launches = [];
         }
         this.lastSynced = performance.now();
 
@@ -133,24 +174,13 @@ export class LocalServers {
             if (this.stopped) return;
             if (this.running.has(launch.id)) continue;
 
-            const client = new Client(
-                { name: BRIDGE_NAME, version: BRIDGE_VERSION },
-                { versionNegotiation: { mode: "auto", probe: { timeoutMs: 2000 } } },
-            );
+            const client = this.clientFor(launch, remote);
             this.starting = client;
             try {
-                const server = await start(launch, client).finally(() => {
-                    this.starting = null;
-                });
-                if (this.stopped) {
-                    await client.close().catch(() => {});
-                    return;
-                }
-                if (!launch.localOnly) {
-                    await remote
-                        .reportTools(launch.id, server.tools, server.protocolVersion)
-                        .catch((error) => log(`could not report tools of \`${launch.slug}\`: ${describeError(error)}`));
-                }
+                const server = await start(launch, client);
+                if (this.stopped) return;
+                await reportTools(remote, server);
+                if (this.stopped) return;
                 log(`started \`${launch.slug}\` with ${server.tools.length} tool(s)${launch.localOnly ? ", kept local" : ""}`);
                 this.running.set(launch.id, server);
             } catch (error) {
@@ -163,6 +193,8 @@ export class LocalServers {
                         .reportStartFailure(launch.id, reason)
                         .catch((error) => log(`could not report the failure of \`${launch.slug}\`: ${describeError(error)}`));
                 }
+            } finally {
+                this.starting = null;
             }
         }
     }
@@ -185,15 +217,25 @@ function log(message: string): void {
     console.error(`mcp-manager-bridge: ${message}`);
 }
 
+async function reportTools(remote: Remote, { launch, client, tools }: RunningServer): Promise<void> {
+    if (launch.localOnly) return;
+    await remote
+        .reportTools(launch.id, tools, client.getNegotiatedProtocolVersion() ?? null)
+        .catch((error) => log(`could not report tools of \`${launch.slug}\`: ${describeError(error)}`));
+}
+
 function sameLaunch(a: LocalServerLaunch, b: LocalServerLaunch): boolean {
     const comparable = (launch: LocalServerLaunch) =>
         JSON.stringify({ ...launch, env: Object.entries(launch.env).sort(([a], [b]) => (a < b ? -1 : 1)) });
     return comparable(a) === comparable(b);
 }
 
-async function start(launch: LocalServerLaunch, client: Client): Promise<RunningServer & { protocolVersion: string | null }> {
-    // Like any command started from this shell, the server sees the bridge's environment plus its own.
-    const inherited = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+async function start(launch: LocalServerLaunch, client: Client): Promise<RunningServer> {
+    const inherited = Object.fromEntries(
+        Object.entries(process.env).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined && !entry[0].toUpperCase().startsWith("MCP_MANAGER_"),
+        ),
+    );
     const transport = new StdioClientTransport({
         command: launch.command,
         args: launch.args,
@@ -219,6 +261,7 @@ async function start(launch: LocalServerLaunch, client: Client): Promise<Running
             );
         }
         try {
+            if (!client.getServerCapabilities()?.tools) return [];
             return (await client.listTools({}, { timeout: STARTUP_TIMEOUT_MS, signal: deadline })).tools;
         } catch (error) {
             throw new Error(`could not list tools: ${describeError(error)}`);
@@ -227,7 +270,7 @@ async function start(launch: LocalServerLaunch, client: Client): Promise<Running
 
     try {
         const tools = await handshake();
-        return { launch, client, tools, isClosed: () => closed, protocolVersion: client.getNegotiatedProtocolVersion() ?? null };
+        return { launch, client, tools, isClosed: () => closed };
     } catch (error) {
         await client.close().catch(() => {});
         throw deadline.aborted ? new Error(`no MCP handshake within ${STARTUP_TIMEOUT_MS / 1000} seconds`) : error;

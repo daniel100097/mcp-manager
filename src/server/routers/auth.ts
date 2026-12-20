@@ -6,7 +6,8 @@ import { db, type User, users } from "../db";
 import { consume, rateLimiter } from "../rate-limit";
 import { invalid, publicProcedure, router } from "../trpc";
 
-const loginAttempts = rateLimiter(5);
+const accountAttempts = rateLimiter(5);
+const networkAttempts = rateLimiter(30);
 
 /** The signed-in user as the browser may know them. */
 export function publicUser(user: User) {
@@ -30,15 +31,20 @@ export const authRouter = router({
     login: publicProcedure
         .input(z.object({ email: z.email().transform((email) => email.toLowerCase()), password: z.string().min(1) }))
         .mutation(async ({ ctx, input }) => {
-            const key = `login:${input.email}|${ctx.clientIp}`;
-            if ((await consume(loginAttempts, key)) !== null) invalid("email", "Too many sign-in attempts. Try again in a minute.");
+            const tooMany = () => invalid("email", "Too many sign-in attempts. Try again in a minute.");
+            const network = ctx.clientIp ?? "unknown";
+            if ((await consume(networkAttempts, network)) !== null) tooMany();
+            if ((await consume(accountAttempts, input.email)) !== null) tooMany();
+            const account = db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.email, input.email)).get();
+            if (account?.disabledAt) invalid("email", "These credentials do not match our records.");
 
             const response = await auth().api.signInEmail({ body: input, headers: ctx.request.headers, asResponse: true });
             if (response.status === 401 || response.status === 400) invalid("email", "These credentials do not match our records.");
             if (!response.ok) throw new Error("Could not sign in");
             const user = db.select().from(users).where(eq(users.email, input.email)).get();
-            if (!user) invalid("email", "These credentials do not match our records.");
-            await loginAttempts.delete(key);
+            if (!user || user.disabledAt) invalid("email", "These credentials do not match our records.");
+            await accountAttempts.delete(input.email);
+            await networkAttempts.reward(network);
             copyCookies(response.headers, ctx.responseHeaders);
             return publicUser(user);
         }),

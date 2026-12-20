@@ -2,12 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import { ArrowLeft } from "lucide-react";
 import type { ReactNode } from "react";
-import { Link, useParams } from "react-router";
-import { formatSource } from "@/components/app/activity-format";
+import { Link, useLocation, useParams } from "react-router";
+import { ERROR_LABELS, formatSource } from "@/components/app/activity-format";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useTRPC } from "@/lib/trpc";
+import { errorMessage, useTRPC } from "@/lib/trpc";
 import { NotFound } from "@/pages/NotFound";
 
 /** Links to what the log names while it still exists; the log outlives its machine, project and server. */
@@ -60,14 +60,16 @@ function JsonCard({ title, value, emptyText }: { title: string; value: unknown; 
 export function ActivityShow() {
     const trpc = useTRPC();
     const id = Number(useParams().id);
+    const { search } = useLocation();
     const isId = Number.isInteger(id) && id > 0;
     const activity = useQuery(trpc.activity.get.queryOptions({ id }, { enabled: isId }));
 
     const missing = activity.error instanceof TRPCClientError && activity.error.data?.code === "NOT_FOUND";
     if (!isId || missing) return <NotFound />;
-    if (!activity.data) return activity.isPending ? <Skeleton className="h-96 rounded-xl" /> : null;
+    if (!activity.data)
+        return activity.isPending ? <Skeleton className="h-96 rounded-xl" /> : <p role="alert">{errorMessage(activity.error)}</p>;
 
-    const { log, links } = activity.data;
+    const { log, links, token } = activity.data;
     const targetTo = links.mcpServerId
         ? `/mcp-servers/${links.mcpServerId}`
         : links.customToolId
@@ -78,7 +80,7 @@ export function ActivityShow() {
         <>
             <header className="flex flex-col gap-2">
                 <Link
-                    to="/activity"
+                    to={`/activity${search}`}
                     className="inline-flex w-fit items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
                 >
                     <ArrowLeft className="size-3.5" />
@@ -87,6 +89,7 @@ export function ActivityShow() {
                 <div className="flex flex-wrap items-center gap-2.5">
                     <h1 className="min-w-0 font-mono text-xl font-semibold break-all">{log.toolName ?? log.mcpMethod}</h1>
                     <StatusBadge status={log.status} />
+                    {log.errorKind && <Badge variant="outline">{ERROR_LABELS[log.errorKind]}</Badge>}
                     <Badge variant="secondary">{formatSource(log.source)}</Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -121,6 +124,18 @@ export function ActivityShow() {
                                 </>
                             )}
                         </ContextItem>
+                        {log.machineTokenId !== null && (
+                            <ContextItem label="Machine token">
+                                <MaybeLink to={`/activity?tokenId=${log.machineTokenId}&method=all`}>
+                                    {token?.name ?? `Token #${log.machineTokenId}`}
+                                </MaybeLink>
+                                {token?.revokedAt && (
+                                    <Badge className="ml-2" variant="outline">
+                                        Revoked
+                                    </Badge>
+                                )}
+                            </ContextItem>
+                        )}
                         <ContextItem label="Client IP" mono>
                             {log.clientIp ?? "—"}
                         </ContextItem>

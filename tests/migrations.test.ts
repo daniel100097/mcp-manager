@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionUser } from "../src/server/auth/session";
-import { openDatabase, setDatabase } from "../src/server/db";
+import { migrate, openDatabase, setDatabase } from "../src/server/db";
 import init from "../src/server/db/migrations/0000_init.sql" with { type: "text" };
 import { generateMachineToken } from "../src/server/domain/tokens";
 import { callerWithHeaders } from "./helpers";
@@ -40,6 +40,12 @@ test("the first Bun schema upgrades once and keeps credentials, linked accounts 
         const upgraded = openDatabase(path);
         setDatabase(upgraded);
         try {
+            const backups = join(directory, "backups");
+            const files = readdirSync(backups);
+            expect(files).toHaveLength(1);
+            using snapshot = new Database(join(backups, files[0]!), { readonly: true });
+            expect(snapshot.query("SELECT email FROM users WHERE password_hash IS NOT NULL").get()).toEqual({ email: "old@example.com" });
+            expect(snapshot.query("SELECT 1 FROM sqlite_master WHERE name='__drizzle_migrations'").get()).toBeNull();
             const { api, responseHeaders } = callerWithHeaders();
             const user = await api.auth.login({ email: "old@example.com", password });
             expect(user).toMatchObject({ id: 7, hasPassword: true });
@@ -57,6 +63,76 @@ test("the first Bun schema upgrades once and keeps credentials, linked accounts 
         } finally {
             upgraded.$client.close();
         }
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test("rebuilding a parent preserves its children and a broken reference rolls back the migration and its journal entry", () => {
+    using sqlite = new Database(":memory:");
+    sqlite.exec(`PRAGMA foreign_keys=ON;
+        CREATE TABLE machines (id INTEGER PRIMARY KEY);
+        CREATE TABLE projects (machine_id INTEGER REFERENCES machines(id) ON DELETE CASCADE);
+        INSERT INTO machines VALUES (5);
+        INSERT INTO projects VALUES (5);`);
+    const rebuild = {
+        hash: "rebuild",
+        folderMillis: 1,
+        bps: true,
+        sql: [
+            "PRAGMA foreign_keys=OFF",
+            "CREATE TABLE __new_machines (id INTEGER PRIMARY KEY, label TEXT)",
+            "INSERT INTO __new_machines (id) SELECT id FROM machines",
+            "DROP TABLE machines",
+            "ALTER TABLE __new_machines RENAME TO machines",
+            "PRAGMA foreign_keys=ON",
+        ],
+    };
+    migrate(sqlite, [rebuild]);
+    expect(sqlite.query("SELECT * FROM projects").all()).toEqual([{ machine_id: 5 }]);
+    expect(sqlite.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+    const broken = { ...rebuild, hash: "broken", folderMillis: 2, sql: ["DELETE FROM machines"] };
+    expect(() => migrate(sqlite, [rebuild, broken])).toThrow(/foreign_key_check/);
+    expect(sqlite.query("SELECT hash FROM __drizzle_migrations").all()).toEqual([{ hash: "rebuild" }]);
+    expect(sqlite.query("SELECT * FROM machines").all()).toEqual([{ id: 5, label: null }]);
+    expect(sqlite.query("PRAGMA foreign_key_check").get()).toBeNull();
+    sqlite.run("DELETE FROM machines");
+    expect(sqlite.query("SELECT * FROM projects").all()).toEqual([]);
+});
+
+test("an upgrade stops when it cannot save a snapshot and successful upgrades retain only their last three copies", () => {
+    const directory = mkdtempSync(join(tmpdir(), "mcpm-snapshots-"));
+    const backups = join(directory, "backups");
+    try {
+        using sqlite = new Database(join(directory, "test.sqlite"));
+        sqlite.exec("CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1)");
+        const step = (id: number) => ({
+            hash: String(id),
+            folderMillis: id,
+            bps: true,
+            sql: [`UPDATE users SET id=${id + 1}`],
+        });
+        expect(existsSync(backups)).toBeFalse();
+        writeFileSync(backups, "cannot create directory here");
+        expect(() => migrate(sqlite, [step(1)])).toThrow();
+        expect(sqlite.query("SELECT id FROM users").get()).toEqual({ id: 1 });
+        rmSync(backups);
+        migrate(sqlite, [step(1)]);
+        writeFileSync(join(backups, "manual.sqlite"), "unrelated");
+        for (let id = 2; id <= 4; id++) {
+            // These represent separate releases, with separate timestamps.
+            Bun.sleepSync(2);
+            migrate(sqlite, [step(id)]);
+        }
+        const retained = readdirSync(backups).sort();
+        expect(retained.shift()).toBe("manual.sqlite");
+        expect(retained).toHaveLength(3);
+        expect(
+            retained.map((name) => {
+                using copy = new Database(join(backups, name), { readonly: true });
+                return copy.query("SELECT id FROM users").get();
+            }),
+        ).toEqual([{ id: 2 }, { id: 3 }, { id: 4 }]);
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }

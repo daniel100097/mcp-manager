@@ -1,38 +1,41 @@
-import Ajv from "ajv";
-import Ajv2019 from "ajv/dist/2019";
-import Ajv2020 from "ajv/dist/2020";
 import { and, asc, desc, eq, ne } from "drizzle-orm";
 import { z } from "zod";
+import { checkSchema, JsToolError } from "../custom-tools/runtime";
 import { type CustomTool, credentials, customToolCredentials, customTools, db, isUniqueViolation, mcpAssignments, mcpTools } from "../db";
 import { placements } from "../domain/assignments";
 import { extractUploadFields } from "../domain/custom-tools";
 import { customToolExposedName, MAX_EXPOSED_NAME_LEN } from "../domain/naming";
 import { normalizeAllowedHosts, normalizeCredentialAlias, normalizeCustomToolSlug, normalizeServerSlug } from "../domain/slugs";
-import { rejectExternalSchemaRefs } from "../execution";
+import { rateLimiter } from "../rate-limit";
 import { invalid, protectedProcedure, router } from "../trpc";
 import { refreshToolNames } from "../upstream/sync";
-import { ownedCustomTool, recordId, staticCredentialOptions } from "./shared";
+import { ownedCustomTool, recordId, staticCredentialOptions, throttle } from "./shared";
 
+const schemaChecks = rateLimiter(60);
 const MAX_CODE_BYTES = 65_536;
+const MAX_SCHEMA_BYTES = 65_536;
+const MAX_BINDINGS = 16;
+
+const NAME_RULE = "Name is required and must be at most 120 characters.";
+const DESCRIPTION_RULE = "Description is required and must be at most 1000 characters.";
+const TIMEOUT_RULE = "Timeout must be between 1,000 and 30,000 ms.";
+const MEMORY_RULE = "Memory limit must be between 4 and 64 MB.";
+const SCHEMA_RULE = "Input schema must be at most 64 KB.";
 
 const credentialBinding = z.object({ alias: z.string(), credentialId: recordId });
 type CredentialBinding = z.infer<typeof credentialBinding>;
 
-const charCount = (value: string) => [...value].length;
-
-function validName(raw: string): string {
-    const name = raw.trim();
-    if (!name || charCount(name) > 120) invalid("name", "Name is required and must be at most 120 characters.");
-    return name;
-}
-
-function validDescription(raw: string): string {
-    const description = raw.trim();
-    if (!description || charCount(description) > 1000) {
-        invalid("description", "Description is required and must be at most 1000 characters.");
-    }
-    return description;
-}
+/** What `create` and `update` check alike before looking at a tool's slug, prefix, code, schema, hosts and bindings. */
+const field = {
+    name: z.string(NAME_RULE).trim().min(1, NAME_RULE).max(120, NAME_RULE),
+    description: z.string(DESCRIPTION_RULE).trim().min(1, DESCRIPTION_RULE).max(1000, DESCRIPTION_RULE),
+    // The limit is on the schema as stored (see parseInputSchema). This only refuses a huge text before it is parsed.
+    inputSchemaJson: z.string().max(4 * MAX_SCHEMA_BYTES, SCHEMA_RULE),
+    allowedHosts: z.string().max(4096, "Allowed hosts must be at most 4,096 characters."),
+    timeoutMs: z.number().int().min(1_000, TIMEOUT_RULE).max(30_000, TIMEOUT_RULE),
+    memoryLimitMb: z.number().int().min(4, MEMORY_RULE).max(64, MEMORY_RULE),
+    credentialBindings: z.array(credentialBinding).max(MAX_BINDINGS, `A custom tool can bind at most ${MAX_BINDINGS} credentials.`),
+};
 
 /** The source is stored exactly as written. */
 function validCode(code: string): string {
@@ -48,25 +51,7 @@ function validAllowedHosts(raw: string): string[] {
     return hosts.value;
 }
 
-function validLimits(timeoutMs: number, memoryLimitMb: number): void {
-    if (timeoutMs < 1_000 || timeoutMs > 30_000) invalid("timeoutMs", "Timeout must be between 1,000 and 30,000 ms.");
-    if (memoryLimitMb < 4 || memoryLimitMb > 64) invalid("memoryLimitMb", "Memory limit must be between 4 and 64 MB.");
-}
-
-/** Whether `schema` is a JSON Schema a validator can be built from, in the draft it names. Returns the problem or null. */
-function schemaProblem(schema: Record<string, unknown>): string | null {
-    const draft = typeof schema.$schema === "string" ? schema.$schema : "";
-    const Validator = /draft-0[467]/.test(draft) ? Ajv : draft.includes("2019-09") ? Ajv2019 : Ajv2020;
-    try {
-        // Not strict: tools mark upload parameters with the `x-mcp-upload` keyword.
-        new Validator({ strict: false }).compile(schema);
-        return null;
-    } catch (error) {
-        return error instanceof Error ? error.message : String(error);
-    }
-}
-
-function parseInputSchema(raw: string): Record<string, unknown> {
+async function parseInputSchema(userId: number, raw: string): Promise<Record<string, unknown>> {
     if (!raw.trim()) return { type: "object", properties: {} };
 
     let parsed: unknown;
@@ -79,11 +64,17 @@ function parseInputSchema(raw: string): Record<string, unknown> {
         invalid("inputSchemaJson", "Input schema must be a JSON object.");
     }
     const schema = parsed as Record<string, unknown>;
+    // Measured as stored: the editor sends a saved schema back indented, which must not push it over the limit.
+    if (Buffer.byteLength(JSON.stringify(schema)) > MAX_SCHEMA_BYTES) invalid("inputSchemaJson", SCHEMA_RULE);
 
-    const externalRef = rejectExternalSchemaRefs(schema);
-    if (externalRef) invalid("inputSchemaJson", externalRef);
-    const problem = schemaProblem(schema);
-    if (problem) invalid("inputSchemaJson", `Invalid JSON Schema definition: ${problem}`);
+    await throttle(schemaChecks, userId);
+    try {
+        await checkSchema(userId, schema);
+    } catch (error) {
+        if (!(error instanceof JsToolError) || error.kind === "internal") throw error;
+        if (error.kind === "timeout") invalid("inputSchemaJson", "Input schema is too complex to validate.");
+        invalid("inputSchemaJson", error.message);
+    }
 
     return schema;
 }
@@ -237,31 +228,28 @@ export const customToolsRouter = router({
     create: protectedProcedure
         .input(
             z.object({
-                name: z.string().default(""),
+                name: field.name,
                 slug: z.string().default(""),
                 toolPrefix: z.string().default(""),
-                description: z.string().default(""),
-                inputSchemaJson: z.string().default(""),
+                description: field.description,
+                inputSchemaJson: field.inputSchemaJson.default(""),
                 code: z.string().default(""),
-                allowedHosts: z.string().default(""),
-                timeoutMs: z.number().int().default(15_000),
-                memoryLimitMb: z.number().int().default(16),
+                allowedHosts: field.allowedHosts.default(""),
+                timeoutMs: field.timeoutMs.default(15_000),
+                memoryLimitMb: field.memoryLimitMb.default(16),
                 isEnabled: z.boolean().default(true),
-                credentialBindings: z.array(credentialBinding).default([]),
+                credentialBindings: field.credentialBindings.default([]),
             }),
         )
-        .mutation(({ ctx, input }) => {
+        .mutation(async ({ ctx, input }) => {
             const userId = ctx.user.id;
-            const name = validName(input.name);
             const slug = normalizeCustomToolSlug(input.slug);
             if (!slug.ok) invalid("slug", slug.message);
             const toolPrefix = validToolPrefix(input.toolPrefix);
-            const exposedName = availableExposedName(userId, toolPrefix, slug.value);
-            const description = validDescription(input.description);
             const code = validCode(input.code);
-            const inputSchema = parseInputSchema(input.inputSchemaJson);
+            const inputSchema = await parseInputSchema(userId, input.inputSchemaJson);
+            const exposedName = availableExposedName(userId, toolPrefix, slug.value);
             const allowedHosts = validAllowedHosts(input.allowedHosts);
-            validLimits(input.timeoutMs, input.memoryLimitMb);
             const bindings = validBindings(userId, input.credentialBindings, allowedHosts.length > 0);
 
             try {
@@ -270,11 +258,11 @@ export const customToolsRouter = router({
                         .insert(customTools)
                         .values({
                             userId,
-                            name,
+                            name: input.name,
                             slug: slug.value,
                             toolPrefix,
                             exposedName,
-                            description,
+                            description: input.description,
                             inputSchema,
                             code,
                             allowedHosts,
@@ -303,32 +291,32 @@ export const customToolsRouter = router({
         .input(
             z.object({
                 id: recordId,
-                name: z.string().optional(),
+                name: field.name.optional(),
                 toolPrefix: z.string().optional(),
-                description: z.string().optional(),
-                inputSchemaJson: z.string().optional(),
+                description: field.description.optional(),
+                inputSchemaJson: field.inputSchemaJson.optional(),
                 code: z.string().optional(),
-                allowedHosts: z.string().optional(),
-                timeoutMs: z.number().int().optional(),
-                memoryLimitMb: z.number().int().optional(),
+                allowedHosts: field.allowedHosts.optional(),
+                timeoutMs: field.timeoutMs.optional(),
+                memoryLimitMb: field.memoryLimitMb.optional(),
                 isEnabled: z.boolean().optional(),
-                credentialBindings: z.array(credentialBinding).optional(),
+                credentialBindings: field.credentialBindings.optional(),
             }),
         )
-        .mutation(({ ctx, input }) => {
+        .mutation(async ({ ctx, input }) => {
             const userId = ctx.user.id;
-            const tool = ownedCustomTool(userId, input.id);
+            let tool = ownedCustomTool(userId, input.id);
+            let inputSchema = tool.inputSchema;
+            if (input.inputSchemaJson !== undefined) {
+                inputSchema = await parseInputSchema(userId, input.inputSchemaJson);
+                // Another request may have edited or deleted the tool during validation.
+                tool = ownedCustomTool(userId, input.id);
+            }
 
-            const name = input.name === undefined ? tool.name : validName(input.name);
             const toolPrefix = input.toolPrefix === undefined ? tool.toolPrefix : validToolPrefix(input.toolPrefix);
             const exposedName = availableExposedName(userId, toolPrefix, tool.slug, tool.id);
-            const description = input.description === undefined ? tool.description : validDescription(input.description);
-            const inputSchema = input.inputSchemaJson === undefined ? tool.inputSchema : parseInputSchema(input.inputSchemaJson);
             const code = input.code === undefined ? tool.code : validCode(input.code);
             const allowedHosts = input.allowedHosts === undefined ? tool.allowedHosts : validAllowedHosts(input.allowedHosts);
-            const timeoutMs = input.timeoutMs ?? tool.timeoutMs;
-            const memoryLimitMb = input.memoryLimitMb ?? tool.memoryLimitMb;
-            validLimits(timeoutMs, memoryLimitMb);
 
             const ownBindings = and(eq(customToolCredentials.userId, userId), eq(customToolCredentials.customToolId, tool.id));
             const bindings = input.credentialBindings && validBindings(userId, input.credentialBindings, allowedHosts.length > 0);
@@ -340,18 +328,18 @@ export const customToolsRouter = router({
             db.transaction((tx) => {
                 tx.update(customTools)
                     .set({
-                        name,
+                        name: input.name ?? tool.name,
                         toolPrefix,
                         exposedName,
-                        description,
+                        description: input.description ?? tool.description,
                         inputSchema,
                         code,
                         allowedHosts,
-                        timeoutMs,
-                        memoryLimitMb,
+                        timeoutMs: input.timeoutMs ?? tool.timeoutMs,
+                        memoryLimitMb: input.memoryLimitMb ?? tool.memoryLimitMb,
                         isEnabled: input.isEnabled ?? tool.isEnabled,
                     })
-                    .where(eq(customTools.id, tool.id))
+                    .where(and(eq(customTools.userId, userId), eq(customTools.id, tool.id)))
                     .run();
 
                 if (bindings) {
@@ -376,7 +364,9 @@ export const customToolsRouter = router({
             tx.delete(mcpAssignments)
                 .where(and(eq(mcpAssignments.userId, ctx.user.id), eq(mcpAssignments.customToolId, tool.id)))
                 .run();
-            tx.delete(customTools).where(eq(customTools.id, tool.id)).run();
+            tx.delete(customTools)
+                .where(and(eq(customTools.userId, ctx.user.id), eq(customTools.id, tool.id)))
+                .run();
         });
         refreshToolNames(ctx.user.id);
 

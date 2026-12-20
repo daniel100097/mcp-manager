@@ -123,9 +123,9 @@ test("bridge serves an agent over stdio: gateway tools, local tools and the proj
         await agent.connect(transport);
         bridgePid = transport.pid ?? 0;
         expect(agent.getServerVersion()).toMatchObject({ name: "mcp-manager-bridge", version: appVersion });
-        expect(agent.getServerCapabilities()).toEqual({ tools: {} });
+        expect(agent.getServerCapabilities()).toEqual({ tools: { listChanged: true }, prompts: {}, resources: {} });
         expect(agent.getInstructions()).toBe(
-            "Local bridge to an mcp-manager gateway. Tools are scoped by machine and project; some run on this machine.",
+            "Local bridge to an mcp-manager gateway. Tools are scoped by machine and project; some run on this machine.\nLocal only — Echo (vault)",
         );
 
         const { tools } = await agent.listTools();
@@ -234,3 +234,134 @@ test("bridge stops its local servers when it is told to terminate", async () => 
         bridge.kill("SIGKILL");
     }
 }, 30_000);
+
+test("the bridge can print its version and check assigned servers without starting a stdio session", async () => {
+    expect(await runBridge(["--version"])).toEqual({ exitCode: 0, stdout: `mcp-manager-bridge ${appVersion}\n`, stderr: "" });
+    const flags = ["--check", "--url", remote.url, "--agent", "codex"];
+    const env = { MCP_MANAGER_TOKEN: TOKEN };
+    const pidFile = join(scratch, "checked.pid");
+    remote.servers = [echoLaunch(1, "checked", { env: { ECHO_PID_FILE: pidFile } })];
+    const good = await runBridge(flags, env);
+    expect(good.exitCode).toBe(0);
+    expect(good.stdout).toBe("");
+    expect(good.stderr).toContain("Machine Laptop · agent codex · project editor");
+    expect(good.stderr).toContain("Gateway returned 2 tool(s)");
+    expect(good.stderr).not.toContain(TOKEN);
+    expect(isAlive(Number(readFileSync(pidFile, "utf8")))).toBe(false);
+
+    remote.servers = [echoLaunch(2, "broken", { command: "/nonexistent/mcp-server", args: [] })];
+    const bad = await runBridge(flags, env);
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr).toContain("did not start");
+});
+
+function startAgent(agent: Client) {
+    return agent.connect(
+        new StdioClientTransport({
+            command: BRIDGE_COMMAND[0]!,
+            args: BRIDGE_COMMAND.slice(1),
+            env: shellEnv({
+                MCP_MANAGER_URL: remote.url,
+                MCP_MANAGER_AGENT: "codex",
+                MCP_MANAGER_TOKEN: TOKEN,
+                MCP_MANAGER_PROJECT: "project",
+            }),
+            cwd: scratch,
+            stderr: "pipe",
+        }),
+    );
+}
+
+test("a local process gets explicit settings without the bridge's own connection details", async () => {
+    remote.servers = [echoLaunch(1, "echo", { env: { MCP_MANAGER_AGENT: "child" } })];
+    const agent = new Client({ name: "test-agent", version: "1.0.0" });
+    try {
+        await startAgent(agent);
+        const result = await agent.callTool({ name: "echo" });
+        expect(JSON.parse(textOf(result)).managerEnv).toEqual({ MCP_MANAGER_AGENT: "child" });
+        expect(remote.requestsTo("/bridge/revision")).toHaveLength(1);
+        await agent.callTool({ name: "mcp_manager__unknown" });
+        await Bun.sleep(50);
+        expect(remote.requestsTo("/bridge/revision")).toHaveLength(1);
+    } finally {
+        await agent.close();
+    }
+});
+
+for (const mode of ["legacy", "auto"] as const) {
+    test(`a client in ${mode} mode gets tool changes from a child and the gateway after management calls`, async () => {
+        remote.revision = "original";
+        remote.remoteTools.push({ name: "mcp_manager__sync_server", inputSchema: { type: "object" } });
+        remote.servers = [echoLaunch(4, "echo", { env: { ECHO_NEXT_TOOL: "updated", ECHO_INSTRUCTIONS: "Use for testing." } })];
+        const updates: string[][] = [];
+        const agent = new Client(
+            { name: "test-agent", version: "1.0.0" },
+            {
+                versionNegotiation: { mode },
+                listChanged: { tools: { debounceMs: 1, onChanged: (_, tools) => updates.push((tools ?? []).map(({ name }) => name)) } },
+            },
+        );
+        try {
+            await startAgent(agent);
+            expect((await agent.listTools()).tools.map(({ name }) => name)).toContain("echo");
+            expect(remote.toolReports.get(4)).not.toHaveProperty("instructions");
+            expect(agent.getInstructions()).not.toContain("Use for testing.");
+            await agent.callTool({ name: "echo" });
+            await eventually(() => updates.find((items) => items.includes("updated")));
+            expect(remote.requestsTo("/bridge/servers/4/tools")).toHaveLength(2);
+            expect(remote.toolReports.get(4)).not.toHaveProperty("instructions");
+            remote.revision = "changed";
+            remote.remoteTools.push({ name: "new_tool", inputSchema: { type: "object" } });
+            await agent.callTool({ name: "mcp_manager__sync_server" });
+            await eventually(() => updates.find((items) => items.includes("new_tool")));
+        } finally {
+            await agent.close();
+        }
+    }, 15_000);
+}
+
+test("agents can read scoped gateway and local prompts, resources and templates with a fresh assignment check", async () => {
+    remote.instructions = "Use the assigned wiki.";
+    remote.catalog = true;
+    const vault = echoLaunch(1, "vault", {
+        agent_hint: "Find private notes.",
+        local_only: true,
+        offer_prompts: true,
+        offer_resources: true,
+        env: { ECHO_CATALOG: "doc://vault", ECHO_INSTRUCTIONS: "Private", ECHO_GREETING: "Private" },
+    });
+    remote.servers = [vault, echoLaunch(2, "off", { env: { ECHO_CATALOG: "doc://off" } })];
+    const agent = new Client({ name: "test-agent", version: "1.0.0" });
+    try {
+        await startAgent(agent);
+        expect(agent.getInstructions()).toBe("Use the assigned wiki.\nLocal only — Echo (vault): Find private notes.");
+        expect((await agent.listPrompts()).prompts.map(({ name }) => name)).toEqual(["guide", "vault__guide"]);
+        expect((await agent.getPrompt({ name: "guide", arguments: { topic: "wiki" } })).messages[0]?.content).toMatchObject({
+            text: "Gateway wiki",
+        });
+        expect((await agent.getPrompt({ name: "vault__guide", arguments: { topic: "private" } })).messages[0]?.content).toMatchObject({
+            text: "Local guide private",
+        });
+        expect((await agent.listResources()).resources.map(({ uri }) => uri)).toEqual(["doc://gateway", "doc://vault"]);
+        expect((await agent.listResourceTemplates()).resourceTemplates.map(({ uriTemplate }) => uriTemplate)).toEqual([
+            "doc://gateway/{id}",
+            "doc://vault/{id}",
+        ]);
+        for (const uri of ["doc://gateway", "doc://gateway/3"])
+            expect((await agent.readResource({ uri })).contents).toEqual([{ uri, text: "Gateway document" }]);
+        for (const uri of ["doc://vault", "doc://vault/3"])
+            expect((await agent.readResource({ uri })).contents).toEqual([{ uri, text: "Local document" }]);
+        await expect(agent.readResource({ uri: "file:///etc/hosts" })).rejects.toThrow("Not available");
+        await expect(agent.readResource({ uri: "doc://off" })).rejects.toThrow("Not available");
+        remote.servers = [vault, echoLaunch(3, "collision", { offer_resources: true, env: { ECHO_CATALOG: "doc://vault" } })];
+        await expect(agent.readResource({ uri: "doc://vault" })).rejects.toThrow("Not available");
+        await expect(agent.readResource({ uri: "doc://vault/13" })).rejects.toThrow("Not available");
+        remote.servers = [];
+        await expect(agent.readResource({ uri: "doc://vault/12" })).rejects.toThrow("Not available");
+        await expect(agent.getPrompt({ name: "vault__guide", arguments: { topic: "private" } })).rejects.toThrow("Not available");
+        expect(remote.catalogCalls).toEqual(["guide", "doc://gateway", "doc://gateway/3"]);
+        expect(remote.toolReports.has(1)).toBe(false);
+    } finally {
+        await agent.close();
+    }
+}, 15_000);

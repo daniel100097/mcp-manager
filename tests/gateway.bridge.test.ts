@@ -9,7 +9,7 @@ import { activityLogs, credentials, db, machines, mcpAssignments, mcpServers, mc
 import { sealPayload } from "../src/server/domain/credentials";
 import { resetGatewayLimits } from "../src/server/gateway/context";
 import { handleApiRequest } from "../src/server/http";
-import { createProject } from "./helpers";
+import { caller, createMachine, createProject } from "./helpers";
 import { BRIDGE_COMMAND } from "./helpers.bridge";
 import {
     activity,
@@ -18,6 +18,7 @@ import {
     callTool,
     createLocalServer,
     createServer,
+    createToken,
     createTool,
     type Device,
     device,
@@ -217,7 +218,7 @@ test("the bridge reports local tools, which only bridge clients are offered", as
 
 test("bridge tool calls are authorized by the policy and recorded with their outcome", async () => {
     const laptop = await deviceWithNotes();
-    createTool(laptop.server, "search_notes");
+    await reportTools(laptop, laptop.server.id, { tools: [REPORTED_TOOLS.tools[0]] });
     createTool(laptop.server, "delete_note", { isEnabled: false });
     db.update(mcpServers).set({ timeoutMs: 45_000 }).where(eq(mcpServers.id, laptop.server.id)).run();
 
@@ -300,7 +301,7 @@ test("bridge tool calls are authorized by the policy and recorded with their out
 
 test("the bridge is refused what the gateway refuses", async () => {
     const laptop = await deviceWithNotes();
-    createTool(laptop.server, "search_notes");
+    await reportTools(laptop, laptop.server.id, { tools: [REPORTED_TOOLS.tools[0]] });
     const remote = createServer(laptop.user, { slug: "tracker" });
     createTool(remote, "get_issue");
     assign(remote, laptop.machine);
@@ -463,4 +464,58 @@ test("mcp-manager-bridge runs a local server through this gateway", async () => 
         await gateway.stop(true);
         rmSync(scratch, { recursive: true, force: true });
     }
+});
+
+test("each bridge sees and runs only the definitions reported by its machine", async () => {
+    const laptop = await deviceWithNotes();
+    const machine = createMachine(laptop.user);
+    const desktop = { machine, user: laptop.user, ...createToken(machine, { boundAgentSlug: "codex" }) };
+    assign(laptop.server, machine);
+    const list = (bridge: Device) => listedTools(bridge, { headers: { "x-mcp-bridge": "1" } });
+    await reportTools(laptop, laptop.server.id);
+    expect(await list(desktop)).toEqual([]);
+    await reportTools(desktop, laptop.server.id, { tools: [{ ...REPORTED_TOOLS.tools[0], description: "Other machine" }] });
+    expect(await list(desktop)).toMatchObject([{ name: "search_notes", description: "Other machine" }]);
+    expect(await list(laptop)).toMatchObject([{ name: "delete_note" }, { name: "search_notes", description: "Search local notes" }]);
+    expect(await (await authorize(desktop, { tool: "delete_note" })).json()).toMatchObject({ allowed: false });
+    expect(await (await authorize(laptop, { tool: "delete_note" })).json()).toMatchObject({ allowed: true });
+    await reportTools(laptop, laptop.server.id, { tools: [] });
+    expect(await list(laptop)).toEqual([]);
+    expect(await list(desktop)).toHaveLength(1);
+});
+
+test("review holds a supervised tool's definition per machine across restarts and empty reports", async () => {
+    const laptop = await deviceWithNotes();
+    const machine = createMachine(laptop.user);
+    const desktop = { machine, user: laptop.user, ...createToken(machine, { boundAgentSlug: "codex" }) };
+    const id = laptop.server.id;
+    assign(laptop.server, machine);
+    const api = caller(laptop.user).mcpServers;
+    const settings = { id, offerResources: false, offerPrompts: false };
+    await api.agentSettings({ ...settings, holdChanges: true });
+    const report = (bridge: Device, description: string) =>
+        reportTools(bridge, id, { tools: [{ ...REPORTED_TOOLS.tools[0], description }] });
+    const description = async (bridge: Device) => (await listedTools(bridge, { headers: { "x-mcp-bridge": "1" } }))[0]?.description;
+    await report(laptop, "Laptop");
+    await report(desktop, "Desktop");
+    await reportTools(laptop, id, { error: "Could not launch" });
+    expect(await description(laptop)).toBeUndefined();
+    await report(laptop, "New laptop");
+    await report(desktop, "New desktop");
+    expect(await description(laptop)).toBe("Laptop");
+    expect(await description(desktop)).toBe("Desktop");
+    const tool = (await api.get({ id })).tools[0]!;
+    expect(tool.reports).toHaveLength(2);
+    const change = tool.reports.find((report) => report.machineId === laptop.machine.id)!.change!;
+    expect(change.before?.description).toBe("Laptop");
+    expect(change.after.description).toBe("New laptop");
+    const approval = { toolId: tool.id, revision: change.revision! };
+    await expect(api.approveDefinition(approval)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(api.approveDefinition({ ...approval, machineId: machine.id })).rejects.toMatchObject({ code: "CONFLICT" });
+    await api.approveDefinition({ ...approval, machineId: laptop.machine.id });
+    expect(await description(laptop)).toBe("New laptop");
+    expect(await description(desktop)).toBe("Desktop");
+    await api.agentSettings({ ...settings, holdChanges: false });
+    await report(desktop, "New desktop");
+    expect(await description(desktop)).toBe("New desktop");
 });

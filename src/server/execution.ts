@@ -1,12 +1,9 @@
 import { and, eq } from "drizzle-orm";
-import { recordActivity } from "./audit";
-import { validateArguments } from "./custom-tools/arguments";
-import { executeCustomTool, JsToolError } from "./custom-tools/runtime";
-import { type CustomTool, db, type McpTool, mcpServers, type User } from "./db";
+import { failureKind, recordActivity } from "./audit";
+import { checkSchema, executeCustomTool, JsToolError } from "./custom-tools/runtime";
+import { type CustomTool, db, type ErrorKind, type McpTool, mcpServers, type User } from "./db";
 import { connectionServer, denialMessage, isLocalServer, toolInputSchema } from "./domain/policy";
-import { sessionPool, UpstreamMcpError } from "./upstream/client";
-
-export { rejectExternalSchemaRefs } from "./custom-tools/arguments";
+import { callWithSummary, UpstreamMcpError } from "./upstream/client";
 
 export interface ToolExecutionOutput {
     toolName: string;
@@ -28,7 +25,7 @@ function logRun(
     user: User,
     toolName: string,
     target: Target,
-    run: { ok: boolean; args: unknown; response: unknown; consoleOutput?: string | null; durationMs: number },
+    run: { ok: boolean; errorKind?: ErrorKind; args: unknown; response: unknown; consoleOutput?: string | null; durationMs: number },
 ): void {
     try {
         recordActivity({
@@ -41,6 +38,7 @@ function logRun(
                 : { targetKind: "mcp_server", serverSlug: target.serverSlug, mcpServerId: target.mcpServerId }),
             toolName,
             status: run.ok ? "ok" : "error",
+            errorKind: run.errorKind,
             requestSummary: run.args,
             responseSummary: run.response,
             consoleOutput: run.consoleOutput ?? null,
@@ -52,12 +50,21 @@ function logRun(
 }
 
 /** @throws ToolExecutionError */
-export async function executeUpstreamTool(user: User, tool: McpTool, args: Record<string, unknown>): Promise<ToolExecutionOutput> {
+export async function executeUpstreamTool(
+    user: User,
+    tool: McpTool,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+): Promise<ToolExecutionOutput> {
     if (tool.userId !== user.id) throw new ToolExecutionError("Tool not found");
     if (tool.isRemovedUpstream) throw new ToolExecutionError("Tool is no longer available on the upstream MCP server");
 
-    const invalid = validateArguments(toolInputSchema(tool.rawDefinition), args);
-    if (invalid) throw new ToolExecutionError(`Argument validation failed: ${invalid}`);
+    try {
+        await checkSchema(user.id, toolInputSchema(tool.rawDefinition), args, signal);
+    } catch (error) {
+        if (!(error instanceof JsToolError)) throw error;
+        throw new ToolExecutionError(error.kind === "timeout" ? "Argument validation timed out" : error.message);
+    }
 
     const server = db
         .select()
@@ -77,12 +84,11 @@ export async function executeUpstreamTool(user: User, tool: McpTool, args: Recor
     const target = { mcpServerId: server.id, serverSlug: server.slug };
     const started = Date.now();
     try {
-        const result = await sessionPool.callTool(connection, tool.upstreamName, args);
+        const { result, summary } = await callWithSummary(connection, user.id, tool.upstreamName, args, signal);
         const durationMs = Date.now() - started;
         const isError = result.isError === true;
-        const bytes = Buffer.byteLength(JSON.stringify(result.content));
 
-        logRun(user, tool.exposedName, target, { ok: !isError, args, response: { is_error: isError, bytes }, durationMs });
+        logRun(user, tool.exposedName, target, { ok: !isError, args, response: summary, durationMs });
         return {
             toolName: tool.exposedName,
             serverSlug: server.slug,
@@ -94,22 +100,33 @@ export async function executeUpstreamTool(user: User, tool: McpTool, args: Recor
         };
     } catch (error) {
         if (!(error instanceof UpstreamMcpError)) throw error;
-        logRun(user, tool.exposedName, target, { ok: false, args, response: { error: error.message }, durationMs: Date.now() - started });
+        logRun(user, tool.exposedName, target, {
+            ok: false,
+            errorKind: failureKind(error),
+            args,
+            response: { error: error.message },
+            durationMs: Date.now() - started,
+        });
         throw new ToolExecutionError(error.message);
     }
 }
 
 /** @throws ToolExecutionError */
-export async function executeCustomToolAction(user: User, tool: CustomTool, args: Record<string, unknown>): Promise<ToolExecutionOutput> {
+export async function executeCustomToolAction(
+    user: User,
+    tool: CustomTool,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+): Promise<ToolExecutionOutput> {
     if (tool.userId !== user.id) throw new ToolExecutionError("Tool not found");
     if (!tool.isEnabled) throw new ToolExecutionError("Custom tool is currently disabled");
 
     const target = { customToolId: tool.id };
     const started = Date.now();
     try {
-        const run = await executeCustomTool(tool, args);
+        const run = await executeCustomTool(tool, args, signal);
         const durationMs = Date.now() - started;
-        const text = typeof run.value === "string" ? run.value : JSON.stringify(run.value, null, 2);
+        const text = run.text;
 
         logRun(user, tool.exposedName, target, {
             ok: true,
@@ -129,7 +146,13 @@ export async function executeCustomToolAction(user: User, tool: CustomTool, args
         };
     } catch (error) {
         if (!(error instanceof JsToolError)) throw error;
-        logRun(user, tool.exposedName, target, { ok: false, args, response: { error: error.message }, durationMs: Date.now() - started });
+        logRun(user, tool.exposedName, target, {
+            ok: false,
+            errorKind: failureKind(error),
+            args,
+            response: { error: error.message },
+            durationMs: Date.now() - started,
+        });
         throw new ToolExecutionError(error.message);
     }
 }

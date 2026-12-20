@@ -1,10 +1,10 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type Credential, credentials, customToolCredentials, customTools, db, mcpServers } from "../db";
-import { createStaticSecret, sealPayload } from "../domain/credentials";
+import { createStaticSecret } from "../domain/credentials";
 import { normalizeAllowedHosts } from "../domain/slugs";
 import { invalid, notFound, protectedProcedure, router } from "../trpc";
-import { sessionPool } from "../upstream/client";
+import { updateStoredCredential } from "../upstream/credentials";
 import { recordId, requiredText } from "./shared";
 
 /** An MCP server or custom tool that uses a credential. */
@@ -121,17 +121,7 @@ export const credentialsRouter = router({
                 invalid("secretValue", "OAuth credentials cannot be overwritten with a static secret.");
             }
 
-            db.update(credentials)
-                .set({
-                    name: input.name,
-                    allowedHosts,
-                    ...(newSecret ? { secretPayload: sealPayload({ type: "static_secret", value: newSecret }) } : {}),
-                })
-                .where(eq(credentials.id, credential.id))
-                .run();
-
-            await sessionPool.evictServersUsingCredential(credential.id);
-
+            await updateStoredCredential(credential, { name: input.name, allowedHosts, secretValue: newSecret });
             return { message: "Credential updated." };
         }),
 

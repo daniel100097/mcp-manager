@@ -1,6 +1,6 @@
 import type { inferRouterOutputs } from "@trpc/server";
 import { type KeyboardEvent, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link } from "react-router";
 import type { AppRouter } from "../../../server/router";
 
 type Flow = inferRouterOutputs<AppRouter>["dashboard"]["show"]["flow"];
@@ -166,7 +166,6 @@ function layout(flow: Flow, expandedBranches: Record<string, boolean>, serverNam
 
 /** Recent tool calls as a flow: all of them, split by who made them, split again by what they called. */
 export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serverNames?: Record<string, string> }) {
-    const navigate = useNavigate();
     const [hoveredBranch, setHoveredBranch] = useState<string | null>(null);
     const [hoveredTarget, setHoveredTarget] = useState<string | null>(null);
     const [expandedBranches, setExpandedBranches] = useState<Record<string, boolean>>({});
@@ -187,7 +186,7 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
 
     const { branches, height, rootY } = layout(flow, expandedBranches, serverNames);
 
-    const showActivity = (branch: Branch, serverSlug: string | null = null) => {
+    const activityPath = (branch: Branch, serverSlug: string | null = null) => {
         const params = new URLSearchParams();
         if (branch.filterValue) {
             const filter = flow.pivot === "machine" ? "machine_id" : flow.pivot === "project" ? "project_id" : "agent";
@@ -195,7 +194,7 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
         }
         if (serverSlug) params.set("server", serverSlug);
         const query = params.toString();
-        navigate(query ? `/activity?${query}` : "/activity");
+        return query ? `/activity?${query}` : "/activity";
     };
 
     const toggleExpanded = (branchKey: string) => setExpandedBranches((previous) => ({ ...previous, [branchKey]: !previous[branchKey] }));
@@ -205,7 +204,6 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
             <svg
                 viewBox={`0 0 ${VIEW_WIDTH} ${height}`}
                 className="h-auto w-full min-w-[680px] select-none"
-                role="img"
                 aria-label="Agent and MCP tool activity flow chart"
             >
                 {branches.map(({ branch, palette, midY, width, rootStartY, targets }) => {
@@ -240,46 +238,41 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
 
                 {branches.map(({ branch, palette, midY }) => {
                     const isHovered = hoveredBranch === branch.key;
-                    const activate = () => showActivity(branch);
 
                     return (
-                        // biome-ignore lint/a11y/useSemanticElements: an SVG group cannot be an anchor that navigates in-app
-                        <g
+                        <Link
                             key={branch.key}
-                            transform={`translate(${MID_X}, ${midY - 21})`}
-                            role="link"
-                            tabIndex={0}
+                            to={activityPath(branch)}
                             aria-label={`Filter activity by ${branch.label} (${branch.count} actions)`}
                             className="cursor-pointer outline-none"
-                            opacity={hoveredBranch !== null && !isHovered ? 0.4 : 1}
                             onMouseEnter={() => setHoveredBranch(branch.key)}
                             onMouseLeave={() => setHoveredBranch(null)}
                             onFocus={() => setHoveredBranch(branch.key)}
                             onBlur={() => setHoveredBranch(null)}
-                            onClick={activate}
-                            onKeyDown={onActivateKey(activate)}
                         >
-                            <rect
-                                width={MID_WIDTH}
-                                height={42}
-                                rx={12}
-                                className={isHovered ? "fill-card" : "fill-card stroke-border"}
-                                stroke={isHovered ? palette.active : undefined}
-                                strokeWidth={isHovered ? 1.5 : 1}
-                            />
-                            <circle cx={18} cy={21} r={4.5} fill={palette.active} />
-                            <text x={32} y={25} className="fill-foreground text-[13px] font-medium">
-                                {truncate(branch.label, 18)}
-                            </text>
-                            <text
-                                x={MID_WIDTH - 14}
-                                y={25}
-                                textAnchor="end"
-                                className="fill-muted-foreground text-[13px] font-medium tabular-nums"
-                            >
-                                {branch.count}
-                            </text>
-                        </g>
+                            <g transform={`translate(${MID_X}, ${midY - 21})`} opacity={hoveredBranch !== null && !isHovered ? 0.4 : 1}>
+                                <rect
+                                    width={MID_WIDTH}
+                                    height={42}
+                                    rx={12}
+                                    className={isHovered ? "fill-card" : "fill-card stroke-border"}
+                                    stroke={isHovered ? palette.active : undefined}
+                                    strokeWidth={isHovered ? 1.5 : 1}
+                                />
+                                <circle cx={18} cy={21} r={4.5} fill={palette.active} />
+                                <text x={32} y={25} className="fill-foreground text-[13px] font-medium">
+                                    {truncate(branch.label, 18)}
+                                </text>
+                                <text
+                                    x={MID_WIDTH - 14}
+                                    y={25}
+                                    textAnchor="end"
+                                    className="fill-muted-foreground text-[13px] font-medium tabular-nums"
+                                >
+                                    {branch.count}
+                                </text>
+                            </g>
+                        </Link>
                     );
                 })}
 
@@ -297,36 +290,23 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
                         {targets.map((target) => {
                             const rowKey = `${branch.key}-${target.key}`;
                             const folds = target.isOverflow || target.isCollapse;
-                            const activate = () => (folds ? toggleExpanded(branch.key) : showActivity(branch, target.serverSlug));
-
-                            return (
-                                // biome-ignore lint/a11y/noStaticElementInteractions: the role is "button" or "link"; an SVG group cannot be either element
-                                <g
-                                    key={target.key}
-                                    transform={`translate(${TARGET_X}, ${target.y})`}
-                                    role={folds ? "button" : "link"}
-                                    tabIndex={0}
-                                    aria-label={
-                                        target.isOverflow
-                                            ? `Expand ${target.label} for ${branch.label}`
-                                            : target.isCollapse
-                                              ? `Collapse targets for ${branch.label}`
-                                              : `Filter activity by ${branch.label} on ${target.label} (${target.count} actions)`
-                                    }
-                                    className="cursor-pointer outline-none"
-                                    onMouseEnter={() => setHoveredTarget(rowKey)}
-                                    onMouseLeave={() => setHoveredTarget(null)}
-                                    onFocus={() => {
-                                        setHoveredBranch(branch.key);
-                                        setHoveredTarget(rowKey);
-                                    }}
-                                    onBlur={() => {
-                                        setHoveredBranch(null);
-                                        setHoveredTarget(null);
-                                    }}
-                                    onClick={activate}
-                                    onKeyDown={onActivateKey(activate)}
-                                >
+                            const toggle = () => toggleExpanded(branch.key);
+                            const transform = `translate(${TARGET_X}, ${target.y})`;
+                            const highlight = {
+                                className: "cursor-pointer outline-none",
+                                onMouseEnter: () => setHoveredTarget(rowKey),
+                                onMouseLeave: () => setHoveredTarget(null),
+                                onFocus: () => {
+                                    setHoveredBranch(branch.key);
+                                    setHoveredTarget(rowKey);
+                                },
+                                onBlur: () => {
+                                    setHoveredBranch(null);
+                                    setHoveredTarget(null);
+                                },
+                            };
+                            const cells = (
+                                <>
                                     <rect
                                         x={-10}
                                         y={-13}
@@ -356,7 +336,36 @@ export function ActivityFlowChart({ flow, serverNames = {} }: { flow: Flow; serv
                                             {target.count}
                                         </text>
                                     )}
+                                </>
+                            );
+
+                            return folds ? (
+                                // biome-ignore lint/a11y/useSemanticElements: SVG has no button element
+                                <g
+                                    key={target.key}
+                                    transform={transform}
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-label={
+                                        target.isOverflow
+                                            ? `Expand ${target.label} for ${branch.label}`
+                                            : `Collapse targets for ${branch.label}`
+                                    }
+                                    onClick={toggle}
+                                    onKeyDown={onActivateKey(toggle)}
+                                    {...highlight}
+                                >
+                                    {cells}
                                 </g>
+                            ) : (
+                                <Link
+                                    key={target.key}
+                                    to={activityPath(branch, target.serverSlug)}
+                                    aria-label={`Filter activity by ${branch.label} on ${target.label} (${target.count} actions)`}
+                                    {...highlight}
+                                >
+                                    <g transform={transform}>{cells}</g>
+                                </Link>
                             );
                         })}
                     </g>

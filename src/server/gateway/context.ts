@@ -3,6 +3,7 @@ import { lastSeenBuffer, type NewActivityLog, recordActivity } from "../audit";
 import { db, type Machine, type MachineToken, machines, machineTokens, type Project, projects, type User, users } from "../db";
 import type { PolicyInput } from "../domain/policy";
 import { normalizeAgentSlug, normalizeProjectKey } from "../domain/slugs";
+import { truncate } from "../domain/text";
 import { hashToken } from "../domain/tokens";
 import { consume, rateLimiter } from "../rate-limit";
 import { json, type RequestInfo } from "../request";
@@ -80,6 +81,7 @@ export function authenticateMachineToken(request: Request): AuthenticatedToken |
 
     const user = db.select().from(users).where(eq(users.id, token.userId)).get();
     if (!user) return unauthorized("Token owner no longer exists.");
+    if (user.disabledAt) return unauthorized("This account is disabled.");
 
     const machine = db
         .select()
@@ -168,6 +170,13 @@ export async function buildGatewayContext(
         projectKeyIgnored = !project;
     }
 
+    const version = request.headers.get(BRIDGE_HEADER);
+    if (version && version !== token.bridgeVersion && /^\d+\.\d+\.\d+[.a-zA-Z0-9+-]*$/.test(version) && version.length <= 64) {
+        db.update(machineTokens)
+            .set({ bridgeVersion: version })
+            .where(and(eq(machineTokens.userId, user.id), eq(machineTokens.id, token.id)))
+            .run();
+    }
     lastSeenBuffer.record(token.id, machine.id, project?.id ?? null, info.clientIp);
 
     return {
@@ -191,10 +200,7 @@ export async function buildGatewayContext(
 }
 
 function pathHint(request: Request): string | null {
-    const hint = Array.from(request.headers.get("x-mcp-project-path")?.trim() ?? "")
-        .slice(0, MAX_PATH_HINT_CHARS)
-        .join("");
-    return hint || null;
+    return truncate(request.headers.get("x-mcp-project-path")?.trim() ?? "", MAX_PATH_HINT_CHARS) || null;
 }
 
 async function resolveOrDiscoverProject(

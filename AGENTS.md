@@ -2,7 +2,7 @@
 
 A self-hosted gateway that gives coding agents one MCP endpoint. The Docker image runs the Bun server,
 MCP gateway, and web UI. The standalone `mcp-manager-bridge` executable runs on developer machines.
-`docs/SPEC.md` describes the design: data model, gateway, policy, bridge, security.
+`docs/ARCHITECTURE.md` covers the data model, gateway, policy, bridge and security. See `docs/operations.md` for operations.
 
 **Stack:** Bun, tRPC, Drizzle ORM on `bun:sqlite`, zod v4, `@modelcontextprotocol/client`, `@modelcontextprotocol/server`, QuickJS (custom tools),
 React, React Router, TanStack Query, Tailwind and shadcn/ui.
@@ -10,7 +10,7 @@ React, React Router, TanStack Query, Tailwind and shadcn/ui.
 ## Commands
 
 - Run in development: `bun run dev` (`bun --hot src/server/main.ts serve`, reads `.env`)
-- Run a CLI command: `bun src/server/main.ts <serve | user:create | key:generate | import:rust>` or `bun run bridge --help`
+- Run a CLI command: `bun src/server/main.ts help` or `bun run bridge --help`
 - Run tests: `bun test`, one file with `bun test tests/<file>`
 - Typecheck: `bunx tsc --noEmit`
 - Lint and format: `bunx biome check .`, fix with `bunx biome check --write <files>`
@@ -22,7 +22,7 @@ React, React Router, TanStack Query, Tailwind and shadcn/ui.
 ## Layout
 
 ```
-src/server/main.ts          Bun entry point for serve, user:create, key:generate and import:rust
+src/server/main.ts          Bun entry point for serve, user commands, backup, key:generate and import:rust
 src/server/env.ts           Settings from the environment (`env()`), replaceable in tests
 src/server/db/schema.ts     Drizzle schema (bun:sqlite). Types: User, Machine, Project, McpServer, …
 src/server/db/index.ts      `db` (live binding), `openDatabase`, `setDatabase`, `isUniqueViolation`
@@ -37,7 +37,7 @@ src/server/routers/         tRPC routers, one per resource, combined in src/serv
 src/server/gateway/         The `/mcp` endpoint agents connect to
 src/server/bridge-api/      The `/bridge/*` machine-token API the bridge CLI calls
 src/server/upstream/        Talking to upstream MCP servers: SSRF guard, client pool, OAuth, tool sync
-src/server/custom-tools/    QuickJS sandbox in a separate Bun worker for each custom tool
+src/server/custom-tools/    QuickJS sandbox in a separate Bun process for each custom tool
 src/server/uploads/         Staged file uploads
 src/server/audit.ts         Activity log
 src/server/tasks.ts         Recurring housekeeping

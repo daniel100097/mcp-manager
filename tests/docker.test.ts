@@ -106,7 +106,7 @@ test.skipIf(!image)(
             await $`docker run --rm -i -v ${volume}:/app/storage --entrypoint sh ${image} -c 'mkdir -p storage/app && cat > storage/app/database.sqlite && chmod 444 storage/app/database.sqlite' < ${snapshot}`.quiet();
             for (const first of [true, false]) {
                 const id = (
-                    await $`docker run --rm --init -d -e APP_KEY -p 127.0.0.1::8000 -v ${volume}:/app/storage ${image}`
+                    await $`docker run --init -d -e APP_KEY -p 127.0.0.1::8000 -v ${volume}:/app/storage ${image}`
                         .env({ ...process.env, APP_KEY: fixtureKey })
                         .quiet()
                         .text()
@@ -136,6 +136,7 @@ test.skipIf(!image)(
                     }
                 } finally {
                     await $`docker stop --time 5 ${id}`.quiet();
+                    await $`docker rm ${id}`.quiet();
                 }
             }
         } finally {

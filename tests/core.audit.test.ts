@@ -168,3 +168,19 @@ describe("last-seen timestamps", () => {
         expect(tokenRow().lastUsedIp).toBe("changed");
     });
 });
+
+test("audit summaries redact recognizable tokens even in free text", () => {
+    const values = [
+        "mcpm_mt_123456789012345",
+        "ghp_abcdefghijklmnopqrstuvwxyz",
+        "Bearer something.private",
+        "sk-proj-1234567890",
+        "password=unexpected",
+        "-----BEGIN PRIVATE KEY-----\nSENSITIVE\n-----END PRIVATE KEY-----",
+    ];
+    for (const value of values) {
+        const redacted = redactAndSummarize({ error: `Failed with ${value}` });
+        expect(JSON.stringify(redacted)).not.toContain(value);
+        expect(JSON.stringify(redacted)).toContain("[REDACTED]");
+    }
+});

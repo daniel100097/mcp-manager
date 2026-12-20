@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import tailwind from "bun-plugin-tailwind";
 
-// Bundle the web assets, API and worker as JavaScript for the Bun runtime in Docker.
+// Bundle the web assets, API and sandbox process as JavaScript for the Bun runtime in Docker.
 rmSync("./dist/server", { recursive: true, force: true });
 await Bun.build({
     target: "bun",

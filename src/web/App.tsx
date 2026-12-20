@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, Route, Routes } from "react-router";
+import { createRoutesFromElements, Navigate, Outlet, Route, ScrollRestoration } from "react-router";
 import { AppLayout } from "./layouts/AppLayout";
 import { useTRPC } from "./lib/trpc";
 import { ActivityIndex } from "./pages/activity/Index";
@@ -21,41 +21,41 @@ import { ProjectsShow } from "./pages/projects/Show";
 import { SettingsProfile } from "./pages/settings/Profile";
 import { TokensIndex } from "./pages/tokens/Index";
 
-/** Routes of the signed-in app. URLs are the same as in the previous version of the app. */
-function SignedInRoutes() {
-    return (
-        <AppLayout>
-            <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/login" element={<Navigate to="/" replace />} />
-                <Route path="/machines" element={<MachinesIndex />} />
-                <Route path="/machines/:id" element={<MachinesShow />} />
-                <Route path="/machines/:id/connect" element={<MachinesConnect />} />
-                <Route path="/projects" element={<ProjectsIndex />} />
-                <Route path="/projects/:id" element={<ProjectsShow />} />
-                <Route path="/tokens" element={<TokensIndex />} />
-                <Route path="/activity" element={<ActivityIndex />} />
-                <Route path="/activity/:id" element={<ActivityShow />} />
-                <Route path="/mcp-servers" element={<McpServersIndex />} />
-                <Route path="/mcp-servers/create" element={<McpServersCreate />} />
-                <Route path="/mcp-servers/:id" element={<McpServersShow />} />
-                <Route path="/custom-tools" element={<CustomToolsIndex />} />
-                <Route path="/custom-tools/create" element={<CustomToolsEdit />} />
-                <Route path="/custom-tools/:id" element={<CustomToolsEdit />} />
-                <Route path="/credentials" element={<CredentialsIndex />} />
-                <Route path="/settings" element={<Navigate to="/settings/profile" replace />} />
-                <Route path="/settings/profile" element={<SettingsProfile />} />
-                <Route path="*" element={<NotFound />} />
-            </Routes>
-        </AppLayout>
-    );
-}
-
-export function App() {
+function App() {
     const trpc = useTRPC();
     const session = useQuery(trpc.auth.session.queryOptions());
 
     if (session.isPending) return null;
     if (!session.data?.user) return <Login ssoProviders={session.data?.ssoProviders ?? []} />;
-    return <SignedInRoutes />;
+    return (
+        <AppLayout>
+            <Outlet />
+            <ScrollRestoration />
+        </AppLayout>
+    );
 }
+
+export const routes = createRoutesFromElements(
+    <Route element={<App />}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/login" element={<Navigate to="/" replace />} />
+        <Route path="/machines" element={<MachinesIndex />} />
+        <Route path="/machines/:id" element={<MachinesShow />} />
+        <Route path="/machines/:id/connect" element={<MachinesConnect />} />
+        <Route path="/projects" element={<ProjectsIndex />} />
+        <Route path="/projects/:id" element={<ProjectsShow />} />
+        <Route path="/tokens" element={<TokensIndex />} />
+        <Route path="/activity" element={<ActivityIndex />} />
+        <Route path="/activity/:id" element={<ActivityShow />} />
+        <Route path="/mcp-servers" element={<McpServersIndex />} />
+        <Route path="/mcp-servers/create" element={<McpServersCreate />} />
+        <Route path="/mcp-servers/:id" element={<McpServersShow />} />
+        <Route path="/custom-tools" element={<CustomToolsIndex />} />
+        <Route path="/custom-tools/create" element={<CustomToolsEdit />} />
+        <Route path="/custom-tools/:id" element={<CustomToolsEdit />} />
+        <Route path="/credentials" element={<CredentialsIndex />} />
+        <Route path="/settings" element={<Navigate to="/settings/profile" replace />} />
+        <Route path="/settings/profile" element={<SettingsProfile />} />
+        <Route path="*" element={<NotFound />} />
+    </Route>,
+);

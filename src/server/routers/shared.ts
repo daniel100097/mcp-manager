@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, count, desc, eq } from "drizzle-orm";
 import type { RateLimiterMemory } from "rate-limiter-flexible";
 import { z } from "zod";
+import { sha256Hex } from "../crypto";
 import {
     type CustomTool,
     credentials,
@@ -148,6 +149,20 @@ export function effectiveToolRows(input: PolicyInput) {
     return resolveEffectiveTools(input).map(({ rawDefinition: _definition, ...tool }: EffectiveTool) => tool);
 }
 
+export const definitionRevision = (definition: McpTool["rawDefinition"]) => sha256Hex(JSON.stringify(definition));
+
+export function definitionChange(
+    tool: Pick<McpTool, "definitionChangedAt" | "pendingDefinition" | "previousDefinition" | "rawDefinition">,
+) {
+    if (!tool.definitionChangedAt || !(tool.pendingDefinition || tool.previousDefinition)) return undefined;
+    return {
+        at: tool.definitionChangedAt,
+        before: tool.pendingDefinition ? tool.rawDefinition : tool.previousDefinition,
+        after: tool.pendingDefinition ?? tool.rawDefinition,
+        revision: tool.pendingDefinition ? definitionRevision(tool.pendingDefinition) : null,
+    };
+}
+
 /** An MCP tool as its server's page lists it. */
 export function toolRow(tool: McpTool) {
     return {
@@ -161,6 +176,7 @@ export function toolRow(tool: McpTool) {
         isEnabled: tool.isEnabled,
         isRemovedUpstream: tool.isRemovedUpstream,
         lastSeenAt: tool.lastSeenAt,
+        change: definitionChange(tool),
     };
 }
 

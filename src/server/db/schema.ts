@@ -1,3 +1,4 @@
+import type { Prompt, Resource, ResourceTemplateType } from "@modelcontextprotocol/client";
 import { sql } from "drizzle-orm";
 import { check, foreignKey, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
@@ -30,6 +31,7 @@ export const users = sqliteTable("users", {
     emailVerifiedAt: timestamp(),
     emailVerified: integer({ mode: "boolean" }).generatedAlwaysAs(sql`email_verified_at IS NOT NULL`),
     image: text(),
+    disabledAt: timestamp(),
     gatewayPaused: integer({ mode: "boolean" }).notNull().default(false),
     /** Whether agents get the built-in tools that change this account's setup. */
     agentManagementEnabled: integer({ mode: "boolean" }).notNull().default(false),
@@ -144,6 +146,8 @@ export const machineTokens = sqliteTable(
         lastUsedIp: text(),
         expiresAt: timestamp(),
         revokedAt: timestamp(),
+        rotatedAt: timestamp(),
+        bridgeVersion: text(),
         createdAt: createdAt(),
         updatedAt: updatedAt(),
     },
@@ -240,6 +244,10 @@ export const mcpServers = sqliteTable(
         /** Set on a linked server: the shared server of another user whose endpoint and credentials serve it. */
         linkedServerId: integer(),
         isEnabled: integer({ mode: "boolean" }).notNull().default(true),
+        agentHint: text(),
+        holdChanges: integer({ mode: "boolean" }).notNull().default(false),
+        offerPrompts: integer({ mode: "boolean" }).notNull().default(false),
+        offerResources: integer({ mode: "boolean" }).notNull().default(false),
         defaultNewToolsMode: text().$type<NewToolsMode>().notNull().default("enable_all"),
         syncStatus: text().$type<SyncStatus>().notNull().default("pending"),
         lastSyncedAt: timestamp(),
@@ -256,6 +264,21 @@ export const mcpServers = sqliteTable(
         foreignKey({ columns: [t.linkedServerId], foreignColumns: [t.id] }).onDelete("cascade"),
     ],
 );
+
+/** Metadata advertised during sync. Resource bodies and prompt messages are never cached here. */
+export const mcpCatalogs = sqliteTable(
+    "mcp_catalogs",
+    {
+        mcpServerId: integer().primaryKey(),
+        userId: userId(),
+        prompts: text({ mode: "json" }).$type<Prompt[]>().notNull(),
+        resources: text({ mode: "json" }).$type<Resource[]>().notNull(),
+        templates: text({ mode: "json" }).$type<ResourceTemplateType[]>().notNull(),
+    },
+    (t) => [foreignKey({ columns: [t.mcpServerId, t.userId], foreignColumns: [mcpServers.id, mcpServers.userId] }).onDelete("cascade")],
+);
+
+export type CatalogEntries = Pick<typeof mcpCatalogs.$inferSelect, "prompts" | "resources" | "templates">;
 
 /** A tool definition as its MCP server lists it. */
 export interface RawToolDefinition {
@@ -275,6 +298,9 @@ export const mcpTools = sqliteTable(
         upstreamName: text().notNull(),
         exposedName: text().notNull(),
         rawDefinition: text({ mode: "json" }).$type<RawToolDefinition>().notNull(),
+        previousDefinition: text({ mode: "json" }).$type<RawToolDefinition>(),
+        pendingDefinition: text({ mode: "json" }).$type<RawToolDefinition>(),
+        definitionChangedAt: timestamp(),
         isEnabled: integer({ mode: "boolean" }).notNull().default(true),
         isRemovedUpstream: integer({ mode: "boolean" }).notNull().default(false),
         lastSeenAt: timestamp().notNull(),
@@ -286,6 +312,27 @@ export const mcpTools = sqliteTable(
         uniqueIndex("mcp_tools_server_upstream").on(t.mcpServerId, t.upstreamName),
         uniqueIndex("mcp_tools_user_exposed").on(t.userId, t.exposedName),
         foreignKey({ columns: [t.mcpServerId, t.userId], foreignColumns: [mcpServers.id, mcpServers.userId] }).onDelete("cascade"),
+    ],
+);
+
+/** Names and switches belong to the account. Each machine reports the definitions available there. */
+export const localToolDefinitions = sqliteTable(
+    "local_tool_definitions",
+    {
+        userId: userId(),
+        machineId: integer().notNull(),
+        mcpToolId: integer().notNull(),
+        rawDefinition: text("definition", { mode: "json" }).$type<RawToolDefinition>().notNull(),
+        previousDefinition: text({ mode: "json" }).$type<RawToolDefinition>(),
+        pendingDefinition: text({ mode: "json" }).$type<RawToolDefinition>(),
+        definitionChangedAt: timestamp(),
+        isAvailable: integer({ mode: "boolean" }).notNull().default(true),
+    },
+    (t) => [
+        uniqueIndex("local_tool_machine").on(t.mcpToolId, t.machineId),
+        index("local_machine_tools").on(t.machineId),
+        foreignKey({ columns: [t.machineId, t.userId], foreignColumns: [machines.id, machines.userId] }).onDelete("cascade"),
+        foreignKey({ columns: [t.mcpToolId, t.userId], foreignColumns: [mcpTools.id, mcpTools.userId] }).onDelete("cascade"),
     ],
 );
 
@@ -360,6 +407,8 @@ export const mcpAssignments = sqliteTable(
     ],
 );
 
+export const ERROR_KINDS = ["timeout", "auth_required", "upstream", "config", "tool_error", "internal", "cancelled"] as const;
+export type ErrorKind = (typeof ERROR_KINDS)[number];
 export type ActivitySource = "gateway" | "bridge" | "web_playground";
 export type ActivityStatus = "ok" | "error" | "denied" | "pending";
 export type TargetKind = "mcp_server" | "custom_tool" | "builtin";
@@ -385,6 +434,7 @@ export const activityLogs = sqliteTable(
         customToolId: integer(),
         toolName: text(),
         status: text().$type<ActivityStatus>().notNull(),
+        errorKind: text().$type<ErrorKind>(),
         requestSummary: text({ mode: "json" }).$type<unknown>(),
         responseSummary: text({ mode: "json" }).$type<unknown>(),
         consoleOutput: text(),

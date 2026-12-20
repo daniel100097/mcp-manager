@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
 import { Play, Plus, Sparkles, Trash2 } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, Navigate, useBeforeUnload, useBlocker, useNavigate, useParams } from "react-router";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { DangerZone } from "@/components/app/danger-zone";
 import { Field, FieldError } from "@/components/app/field";
@@ -32,7 +32,8 @@ import {
     rowKey,
     schemaToParams,
     slugifyCustom,
-    YOUTRACK_TEMPLATE,
+    TOOL_TEMPLATES,
+    type ToolTemplate,
 } from "./schema";
 
 type ToolPage = inferRouterOutputs<AppRouter>["customTools"]["get"];
@@ -81,7 +82,6 @@ function CheckboxOption({ checked, onChange, label }: { checked: boolean; onChan
 
 function ToolEditor({ tool, bindings, credentials, placements, onDelete, deleting = false }: EditorProps) {
     const trpc = useTRPC();
-    const navigate = useNavigate();
     const isEdit = tool !== null;
     const initialSchema = tool?.inputSchema ?? { type: "object", properties: {} };
 
@@ -105,6 +105,8 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
     const [slugTouched, setSlugTouched] = useState(isEdit);
     const [testingTool, setTestingTool] = useState<TestableTool | null>(null);
     const [confirmDelete, setConfirmDelete] = useState(false);
+    const [pendingExample, setPendingExample] = useState<ToolTemplate | null>(null);
+    const [exampleAlias, setExampleAlias] = useState<string>();
 
     const set = <K extends keyof typeof data>(field: K, value: (typeof data)[K]) => setData((current) => ({ ...current, [field]: value }));
 
@@ -112,14 +114,15 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
     const snapshot = JSON.stringify(input);
     // What the server holds, to tell whether anything waits to be saved.
     const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
-    const isDirty = snapshot !== savedSnapshot;
+    const create = useMutation(trpc.customTools.create.mutationOptions(useActionHandlers()));
+    const update = useMutation(trpc.customTools.update.mutationOptions(useActionHandlers()));
+    const isDirty = snapshot !== savedSnapshot && !create.isSuccess && !deleting;
+    const blocker = useBlocker(isDirty);
+    useBeforeUnload((event) => {
+        if (isDirty) event.preventDefault();
+    });
 
-    const create = useMutation(
-        trpc.customTools.create.mutationOptions({
-            ...useActionHandlers<{ id: number }>({ onSuccess: ({ id }) => navigate(`/custom-tools/${id}`) }),
-        }),
-    );
-    const update = useMutation(trpc.customTools.update.mutationOptions({ ...useActionHandlers() }));
+    if (create.isSuccess) return <Navigate to={`/custom-tools/${create.data.id}`} replace />;
     const saving = create.isPending || update.isPending;
     const errors = fieldErrors(isEdit ? update.error : create.error);
 
@@ -142,24 +145,30 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
         setSchemaMode(next);
     };
 
-    const loadYouTrackTemplate = () => {
+    const loadExample = (example: ToolTemplate) => {
         setData((current) => ({
             ...current,
-            name: YOUTRACK_TEMPLATE.name,
-            slug: YOUTRACK_TEMPLATE.slug,
-            description: YOUTRACK_TEMPLATE.description,
-            inputSchemaJson: JSON.stringify(YOUTRACK_TEMPLATE.schema, null, 2),
-            code: YOUTRACK_TEMPLATE.code,
-            allowedHosts: current.allowedHosts || YOUTRACK_TEMPLATE.allowedHosts,
+            name: example.name,
+            slug: example.slug,
+            description: example.description,
+            inputSchemaJson: JSON.stringify(example.schema, null, 2),
+            code: example.code,
+            allowedHosts: example.allowedHosts,
         }));
-        setParams(schemaToParams(YOUTRACK_TEMPLATE.schema));
+        setParams(schemaToParams(example.schema));
+        setBindingRows([]);
         setSlugTouched(true);
+        setExampleAlias(example.alias);
+        setPendingExample(null);
     };
 
     const addBinding = () => {
         const credential = credentials.find((candidate) => candidate.allowedHosts.length > 0) ?? credentials[0];
         if (!credential) return;
-        setBindingRows((rows) => [...rows, { key: rowKey(), alias: "API_TOKEN", credentialId: credential.id }]);
+        setBindingRows((rows) => [
+            ...rows,
+            { key: rowKey(), alias: rows.length === 0 && exampleAlias ? exampleAlias : "API_TOKEN", credentialId: credential.id },
+        ]);
     };
     const changeBinding = (key: string, changes: Partial<BindingRow>) =>
         setBindingRows((rows) => rows.map((row) => (row.key === key ? { ...row, ...changes } : row)));
@@ -211,15 +220,33 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
                             {isDirty ? "Save to test" : "Test tool"}
                         </Button>
                     ) : (
-                        <Button type="button" variant="outline" onClick={loadYouTrackTemplate}>
-                            <Sparkles className="size-3.5" />
-                            Load YouTrack upload template
-                        </Button>
+                        <Select
+                            value=""
+                            disabled={saving}
+                            onValueChange={(slug) => {
+                                const example = TOOL_TEMPLATES.find((template) => template.slug === slug);
+                                if (!example) return;
+                                if (isDirty) setPendingExample(example);
+                                else loadExample(example);
+                            }}
+                        >
+                            <SelectTrigger aria-label="Load example">
+                                <Sparkles className="size-3.5" />
+                                <SelectValue placeholder="Load example" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {TOOL_TEMPLATES.map((template) => (
+                                    <SelectItem key={template.slug} value={template.slug}>
+                                        {template.name}
+                                    </SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
                     )
                 }
             />
 
-            <form id="custom-tool-form" onSubmit={submit} className="flex flex-col gap-6">
+            <form id="custom-tool-form" onSubmit={submit} className="flex flex-col gap-6" inert={create.isPending || deleting}>
                 <SectionCard
                     title="Tool identity and runtime limits"
                     description={`Agents on the machines and projects this tool is added to see it as ${agentName}.`}
@@ -377,7 +404,11 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
                                 to bind it here.
                             </p>
                         ) : bindingRows.length === 0 ? (
-                            <p className="text-sm text-muted-foreground">No credentials bound to this tool.</p>
+                            <p className="text-sm text-muted-foreground">
+                                {exampleAlias
+                                    ? `Bind a static credential as ${exampleAlias} and replace the example host in the code and Allowed Hosts.`
+                                    : "No credentials bound to this tool."}
+                            </p>
                         ) : (
                             bindingRows.map((binding, index) => {
                                 const selected = credentials.find((credential) => credential.id === binding.credentialId);
@@ -583,6 +614,16 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
                 <SectionCard
                     title="JavaScript implementation"
                     description="Export a default async function (args, ctx) running in an isolated QuickJS sandbox."
+                    action={
+                        <a
+                            href="https://github.com/daniel100097/mcp-manager/blob/main/docs/custom-tools.md"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-sm underline underline-offset-4"
+                        >
+                            API reference
+                        </a>
+                    }
                 >
                     <div className="flex flex-col gap-3 px-5">
                         <div className="flex flex-wrap gap-1.5">
@@ -647,6 +688,28 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
                     pending={deleting}
                     onConfirm={() => onDelete?.()}
                     onCancel={() => setConfirmDelete(false)}
+                />
+            )}
+
+            {blocker.state === "blocked" && (
+                <ConfirmDialog
+                    open
+                    title="Discard unsaved changes?"
+                    description="Leaving this page will discard your changes to the custom tool."
+                    confirmLabel="Discard changes"
+                    onConfirm={blocker.proceed}
+                    onCancel={blocker.reset}
+                />
+            )}
+
+            {pendingExample && (
+                <ConfirmDialog
+                    open
+                    title={`Load “${pendingExample.name}”?`}
+                    description="This replaces your draft’s name, slug, description, parameters, hosts and code, and clears its credential bindings."
+                    confirmLabel="Replace draft"
+                    onConfirm={() => loadExample(pendingExample)}
+                    onCancel={() => setPendingExample(null)}
                 />
             )}
 

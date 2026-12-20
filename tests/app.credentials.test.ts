@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { credentials, customToolCredentials, db, mcpServers } from "../src/server/db";
+import { credentials, customToolCredentials, db, mcpCatalogs, mcpServers } from "../src/server/db";
 import { staticSecretValue } from "../src/server/domain/credentials";
 import { caller, createUser } from "./helpers";
-import { createCredential, createCustomTool, createServer, expectInvalid, expectNotFound, stubExecutionCore } from "./helpers.app";
+import {
+    createCredential,
+    createCustomTool,
+    createLocalServer,
+    createServer,
+    expectInvalid,
+    expectNotFound,
+    stubExecutionCore,
+} from "./helpers.app";
 
 let core: ReturnType<typeof stubExecutionCore>;
 beforeEach(() => {
@@ -145,4 +153,75 @@ test("users cannot reach another user's credentials", async () => {
     expect((await other.credentials.list()).credentials).toEqual([]);
     expect(stored(credential.id).name).toBe("Owner's");
     expect(staticSecretValue(stored(credential.id))).toBe("secret-test-value");
+});
+
+test("changing a static credential retires its remote catalogs before resync and leaves other servers alone", async () => {
+    const user = await createUser();
+    const api = caller(user);
+    const credential = createCredential(user, { allowedHosts: ["mcp.example.com"] });
+    const options = { credentialId: credential.id, syncStatus: "ok" as const };
+    const enabled = createServer(user, { ...options, authMode: "bearer_token", offerPrompts: true });
+    const disabled = createServer(user, {
+        ...options,
+        authMode: "custom_header",
+        offerResources: true,
+        isEnabled: false,
+        syncStatus: "error",
+        lastSyncError: "Previous identity failed",
+    });
+    const untouched = [
+        createLocalServer(user, options),
+        createServer(user, { ...options, linkedServerId: enabled.id }),
+        createServer(user, { syncStatus: "ok" }),
+        createServer(await createUser(), { syncStatus: "ok" }),
+    ];
+    const catalog = (server: typeof enabled) =>
+        db
+            .insert(mcpCatalogs)
+            .values({
+                mcpServerId: server.id,
+                userId: server.userId,
+                resources: [{ uri: "file:///private", name: "private" }],
+                prompts: [{ name: "private" }],
+                templates: [],
+            })
+            .run();
+    const ids = () =>
+        db
+            .select()
+            .from(mcpCatalogs)
+            .orderBy(mcpCatalogs.mcpServerId)
+            .all()
+            .map((row) => row.mcpServerId);
+    for (const server of [enabled, disabled, ...untouched]) catalog(server);
+    await api.credentials.update({ id: credential.id, name: "Renamed", allowedHosts: "mcp.example.com" });
+    expect(core.scheduleSync).not.toHaveBeenCalled();
+    expect(ids()).toHaveLength(6);
+
+    await api.credentials.update({ id: credential.id, name: "Renamed", allowedHosts: "other.example.com" });
+    expect(core.scheduleSync.mock.calls).toEqual([[enabled.id]]);
+    expect(ids()).toEqual(untouched.map((server) => server.id));
+    const state = (id: number) => db.select().from(mcpServers).where(eq(mcpServers.id, id)).get();
+    for (const server of [enabled, disabled]) expect(state(server.id)).toMatchObject({ syncStatus: "pending", lastSyncError: null });
+    for (const server of untouched) expect(state(server.id)?.syncStatus).toBe("ok");
+
+    catalog(enabled);
+    await api.credentials.update({ id: credential.id, name: "Renamed", allowedHosts: "other.example.com", secretValue: "new-value" });
+    expect(ids()).toEqual(untouched.map((server) => server.id));
+    expect(core.scheduleSync.mock.calls).toEqual([[enabled.id], [enabled.id]]);
+    expect(core.evictServersUsingCredential.mock.calls).toEqual([[credential.id], [credential.id]]);
+});
+
+test("a failed catalog invalidation also rolls back the credential and schedules no sync", async () => {
+    const user = await createUser();
+    const credential = createCredential(user);
+    const server = createServer(user, { credentialId: credential.id, authMode: "bearer_token", syncStatus: "ok" });
+    db.insert(mcpCatalogs).values({ mcpServerId: server.id, userId: user.id, prompts: [], resources: [], templates: [] }).run();
+    db.$client.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON mcp_catalogs BEGIN SELECT RAISE(ABORT,'stop'); END");
+    await expect(caller(user).credentials.update({ id: credential.id, name: "Replacement", secretValue: "new-value" })).rejects.toThrow();
+    expect(stored(credential.id).secretPayload).toBe(credential.secretPayload);
+    expect(db.select().from(mcpServers).get()?.syncStatus).toBe("ok");
+    expect(db.select().from(mcpCatalogs).get()).toBeDefined();
+    expect(core.evictServersUsingCredential).not.toHaveBeenCalled();
+    expect(core.scheduleSync).not.toHaveBeenCalled();
 });

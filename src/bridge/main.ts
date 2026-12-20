@@ -1,5 +1,5 @@
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { describeError } from "./mcp";
+import { BRIDGE_NAME, BRIDGE_VERSION, describeError } from "./mcp";
 import { inDirectory, parseOptions, USAGE, UsageError } from "./options";
 import { Remote } from "./remote";
 import { Bridge, mcpServer } from "./server";
@@ -15,6 +15,10 @@ async function runBridge(args: string[]): Promise<number> {
         console.log(USAGE);
         return 0;
     }
+    if (args.includes("--version")) {
+        console.log(`${BRIDGE_NAME} ${BRIDGE_VERSION}`);
+        return 0;
+    }
 
     try {
         const options = inDirectory(
@@ -23,7 +27,15 @@ async function runBridge(args: string[]): Promise<number> {
         );
         if (options.project) console.error(`mcp-manager-bridge: project \`${options.project}\``);
 
-        await serve(new Bridge(await Remote.connect(options)));
+        const bridge = new Bridge(await Remote.connect(options));
+        if (options.check) {
+            try {
+                return (await bridge.check()) ? 0 : 1;
+            } finally {
+                await bridge.shutdown();
+            }
+        }
+        await serve(bridge);
         return 0;
     } catch (error) {
         if (error instanceof UsageError) {
@@ -38,9 +50,9 @@ async function runBridge(args: string[]): Promise<number> {
 /** Serves the agent until it closes standard input or the process is asked to stop. */
 async function serve(bridge: Bridge): Promise<void> {
     // Start local servers right away so the agent's first `tools/list` finds them running.
-    void bridge.syncLocalServers();
+    const launches = bridge.start();
 
-    const server = serveStdio(() => mcpServer(bridge));
+    const server = serveStdio(async () => mcpServer(bridge, await launches));
     const finished = new Promise<void>((resolve) => {
         process.stdin.once("end", resolve);
         process.stdin.once("close", resolve);

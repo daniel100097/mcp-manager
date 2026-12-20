@@ -3,18 +3,18 @@ import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { activityLogs, db, machines, stagedUploads, users } from "../src/server/db";
+import { handleApiRequest } from "../src/server/http";
 import {
     cleanupStagedUploads,
     createStagedUploadForGateway,
     createWebStagedUpload,
     handleUploadPut,
-    handleWebUpload,
     markUploadsConsumed,
     resolveUploadsForUser,
     StagedUploadError,
     uploadsDir,
 } from "../src/server/uploads/service";
-import { createMachine, createUser } from "./helpers";
+import { caller, createMachine, createUser } from "./helpers";
 import { sessionCookie, setUpCoreTests } from "./helpers.core";
 
 setUpCoreTests();
@@ -188,6 +188,17 @@ describe("staged uploads", () => {
         expect(resolveUploadsForUser(user.id, [small.uploadId]).size).toBe(0);
     });
 
+    test("normalizes unusable MIME types and refuses a ticket after its owner is disabled", async () => {
+        const user = await createUser();
+        const machine = createMachine(user);
+        const upload = createStagedUploadForGateway(user.id, machine.id, "example", "image", 5);
+        expect(row(upload.uploadId)?.mimeType).toBe("application/octet-stream");
+        db.update(users).set({ disabledAt: new Date() }).where(eq(users.id, user.id)).run();
+        const denied = await put(upload.uploadId, upload.uploadTicket, "hello");
+        expect(denied.status).toBe(401);
+        expect(row(upload.uploadId)?.status).toBe("reserved");
+    });
+
     test("are limited per file, per machine and per user", async () => {
         const user = await createUser();
         const machine = createMachine(user);
@@ -232,37 +243,88 @@ describe("staged uploads", () => {
 });
 
 describe("uploads from the web tool tester", () => {
-    function post(cookie: string | null, form: FormData, headers: Record<string, string> = {}): Promise<Response> {
-        const request = new Request("http://localhost:8000/tool-executions/uploads", {
-            method: "POST",
-            headers: { ...(cookie ? { cookie } : {}), ...headers },
-            body: form,
-        });
-        return handleWebUpload(request, INFO);
+    function fileForm(): FormData {
+        const form = new FormData();
+        form.append("file", new File(["web-upload-bytes"], "C:\\docs\\note.txt", { type: "text/plain" }));
+        return form;
     }
+
+    test("reserve space before parallel writes and release it after a failed write", async () => {
+        const user = await createUser();
+        const machine = createMachine(user);
+        // Only one four-byte upload fits.
+        for (let i = 0; i < 4; i++) createStagedUploadForGateway(user.id, machine.id, "reserved", null, 50 * MB - 1);
+        const broken = new File(["test"], "broken");
+        Object.defineProperty(broken, "stream", {
+            value: () => {
+                throw new Error("failed read");
+            },
+        });
+        await expect(createWebStagedUpload(user.id, broken)).rejects.toMatchObject({ kind: "stream_failed" });
+        const uploads = await Promise.allSettled(
+            Array.from({ length: 4 }, () => createWebStagedUpload(user.id, new File(["test"], "test.txt"))),
+        );
+        expect(uploads.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+        for (const result of uploads) {
+            if (result.status === "rejected") expect(result.reason).toMatchObject({ kind: "quota_exceeded" });
+        }
+        expect(db.select().from(stagedUploads).all()).toHaveLength(5);
+    });
 
     test("need a signed-in user and a file, and answer with the upload id", async () => {
         const user = await createUser();
-        const form = new FormData();
-        form.append("file", new File(["web-upload-bytes"], "C:\\docs\\note.txt", { type: "text/plain" }));
 
-        expect((await post(null, form)).status).toBe(401);
-        expect((await post(await sessionCookie(user), form, { origin: "https://evil.example" })).status).toBe(403);
-        expect((await post(await sessionCookie(user), new FormData())).status).toBe(422);
-
-        const response = await post(await sessionCookie(user), form, { origin: "http://localhost:8000" });
-        expect(response.status).toBe(201);
-        const body = await response.json();
-        expect(body).toEqual({
-            upload_id: expect.stringMatching(/^upl_[0-9a-f]{32}$/),
-            filename: "note.txt",
-            mime_type: "text/plain",
-            size_bytes: 16,
+        await expect(caller().toolExecutions.upload(fileForm())).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+        await expect(caller(user).toolExecutions.upload(new FormData())).rejects.toMatchObject({
+            code: "BAD_REQUEST",
+            message: "The file field is required.",
         });
 
-        const stored = row(body.upload_id)!;
+        const staged = await caller(user).toolExecutions.upload(fileForm());
+        expect(staged).toEqual({
+            uploadId: expect.stringMatching(/^upl_[0-9a-f]{32}$/),
+            filename: "note.txt",
+            mimeType: "text/plain",
+            sizeBytes: 16,
+        });
+
+        const stored = row(staged.uploadId)!;
         expect(stored).toMatchObject({ userId: user.id, ticketHash: null, status: "uploaded" });
         expect(readFileSync(stored.storagePath!, "utf8")).toBe("web-upload-bytes");
-        expect(resolveUploadsForUser(user.id, [body.upload_id]).size).toBe(1);
+        expect(resolveUploadsForUser(user.id, [staged.uploadId]).size).toBe(1);
+
+        // With a user's 200 MB reserved, not even a small file fits.
+        const full = await createUser();
+        const machine = createMachine(full);
+        for (let i = 0; i < 4; i++) createStagedUploadForGateway(full.id, machine.id, `r${i}.bin`, null, null);
+        await expect(caller(full).toolExecutions.upload(fileForm())).rejects.toMatchObject({
+            code: "TOO_MANY_REQUESTS",
+            message: "Per-user active staged upload quota (200 MB) exceeded.",
+        });
+    });
+
+    test("arrive as a multipart form over HTTP, which refuses other sites and a body far over the limit", async () => {
+        const user = await createUser();
+        const cookie = await sessionCookie(user);
+        const request = (headers: Record<string, string>) =>
+            new Request("http://localhost:8000/trpc/toolExecutions.upload", { method: "POST", headers, body: fileForm() });
+        const post = async (headers: Record<string, string>) => (await handleApiRequest(request(headers), INFO))!;
+
+        expect((await post({})).status).toBe(401);
+        expect((await post({ cookie, origin: "https://evil.example" })).status).toBe(403);
+
+        // Refused by the size it announces, before the body is read into memory.
+        const oversized = request({ cookie, "content-length": String(52 * MB) });
+        const refused = (await handleApiRequest(oversized, INFO))!;
+        expect(refused.status).toBe(413);
+        expect((await refused.json()).error.json.message).toBe("File exceeds the 50 MB upload limit.");
+        expect(oversized.bodyUsed).toBe(false);
+        expect(db.select().from(stagedUploads).all()).toEqual([]);
+
+        const response = await post({ cookie, origin: "http://localhost:8000" });
+        expect(response.status).toBe(200);
+        const staged = (await response.json()).result.data.json;
+        expect(staged).toMatchObject({ filename: "note.txt", mimeType: "text/plain", sizeBytes: 16 });
+        expect(row(staged.uploadId)).toMatchObject({ userId: user.id, status: "uploaded" });
     });
 });

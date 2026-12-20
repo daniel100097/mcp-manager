@@ -28,6 +28,9 @@ export interface WireLaunch {
     cwd: string | null;
     timeout_ms: number;
     local_only: boolean;
+    offer_prompts?: boolean;
+    offer_resources?: boolean;
+    agent_hint?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -64,6 +67,10 @@ export class FakeRemote {
     disabledTools = new Set<string>();
     /** Like `MCP_REQUIRE_2026`: the gateway turns away clients that start with the `initialize` handshake. */
     require2026 = false;
+    instructions?: string;
+    revision?: string;
+    catalog = false;
+    catalogCalls: string[] = [];
 
     readonly requests: { method: string; path: string; headers: Headers; body: unknown }[] = [];
     readonly toolReports = new Map<number, Json>();
@@ -128,6 +135,10 @@ export class FakeRemote {
         const id = Number(segments.find((segment) => /^\d+$/.test(segment)));
 
         switch (route) {
+            case "GET /bridge/revision":
+                return this.revision === undefined ? new Response(null, { status: 404 }) : Response.json({ revision: this.revision });
+            case "GET /bridge/whoami":
+                return Response.json({ machine: "Laptop", agent: "codex", project: "editor" });
             case "GET /bridge/servers":
                 return Response.json({ servers: this.servers }, { headers: { "cache-control": "no-store" } });
             case "PUT /bridge/servers/:id/tools": {
@@ -175,7 +186,28 @@ export class FakeRemote {
     private gateway(request: Request): Promise<Response> {
         const handler = createMcpHandler(
             () => {
-                const server = new Server({ name: "mcp-manager", version: "test" }, { capabilities: { tools: {} } });
+                const server = new Server(
+                    { name: "mcp-manager", version: "test" },
+                    {
+                        capabilities: { tools: {}, ...(this.catalog && { prompts: {}, resources: {} }) },
+                        instructions: this.instructions,
+                    },
+                );
+                if (this.catalog) {
+                    server.setRequestHandler("prompts/list", async () => ({ prompts: [{ name: "guide" }] }));
+                    server.setRequestHandler("prompts/get", async ({ params }) => {
+                        this.catalogCalls.push(params.name);
+                        return { messages: [{ role: "user", content: { type: "text", text: `Gateway ${params.arguments?.topic}` } }] };
+                    });
+                    server.setRequestHandler("resources/list", async () => ({ resources: [{ name: "Gateway", uri: "doc://gateway" }] }));
+                    server.setRequestHandler("resources/templates/list", async () => ({
+                        resourceTemplates: [{ name: "Docs", uriTemplate: "doc://gateway/{id}" }],
+                    }));
+                    server.setRequestHandler("resources/read", async ({ params }) => {
+                        this.catalogCalls.push(params.uri);
+                        return { contents: [{ uri: params.uri, text: "Gateway document" }] };
+                    });
+                }
                 server.setRequestHandler("tools/list", async () => ({ tools: this.gatewayTools(request) }) as ListToolsResult);
                 server.setRequestHandler("tools/call", async ({ params }) => {
                     const { _meta, ...call } = params;

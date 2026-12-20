@@ -1,8 +1,9 @@
 import { env } from "../env";
 import { json, type RequestInfo } from "../request";
+import { catalogFor } from "./catalog";
 import { authenticateMachineToken, buildGatewayContext, checkTokenRateLimit } from "./context";
 import { PER_REQUEST_VERSION, serveStatelessMcp } from "./protocol";
-import { callTool, listTools } from "./tools";
+import { callTool, gatewayInstructions, listTools } from "./tools";
 
 /** Strictly above the longest tool timeout, so a tool that times out still gets its clean MCP error. */
 const REQUEST_TIMEOUT_MS = 90_000;
@@ -38,10 +39,13 @@ export async function handleMcp(request: Request, info: RequestInfo): Promise<Re
     const gateway = await buildGatewayContext(request, info, authenticated);
     if (gateway instanceof Response) return gateway;
 
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
     return withTimeout(
         serveStatelessMcp(request, {
+            catalog: () => catalogFor(gateway, signal),
+            instructions: () => gatewayInstructions(gateway),
             listTools: () => listTools(gateway),
-            callTool: (name, args) => callTool(gateway, name, args),
+            callTool: (name, args, sdkSignal) => callTool(gateway, name, args, AbortSignal.any([signal, sdkSignal])),
         }),
     );
 }

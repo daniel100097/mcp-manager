@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { executeCustomTool, JsToolError, type JsToolErrorKind } from "../src/server/custom-tools/runtime";
@@ -72,8 +72,22 @@ describe("running a custom tool", () => {
         expect((await failure(tool, { msg: 5 }, "invalid_arguments")).message).toContain("/msg must be string");
         await failure(tool, { msg: "ok", extra: true }, "invalid_arguments");
 
-        const external = createCustomTool(user, { inputSchema: { $ref: "https://evil.example/schema.json" } });
-        expect((await failure(external, {}, "config_error")).message).toContain("External `$ref`");
+        for (const ref of ["https://evil.example/schema.json", "file:///etc/passwd"]) {
+            const external = createCustomTool(user, { inputSchema: { properties: { a: { $ref: ref } } } });
+            expect((await failure(external, {}, "config_error")).message).toContain("External `$ref`");
+        }
+        const invalid = createCustomTool(user, { inputSchema: { anyOf: [{ $ref: 5 }] } });
+        await failure(invalid, {}, "config_error");
+        const local = createCustomTool(user, {
+            inputSchema: {
+                type: "object",
+                $defs: { id: { type: "string" } },
+                properties: { issue: { $ref: "#/$defs/id" }, self: { $ref: "#" }, $ref: { type: "string" } },
+                default: { $ref: "refs/heads/main" },
+            },
+        });
+        expect(await run(local, { issue: "MCP-1", $ref: "example" })).toEqual({ ok: true });
+        await failure(local, { self: { issue: 123 } }, "invalid_arguments");
     });
 
     test("reports what the tool throws, and a tool that is not a function", async () => {
@@ -161,6 +175,54 @@ describe("running a custom tool", () => {
 
         // The sandbox of one run leaves nothing behind for the next.
         expect(await run(createCustomTool(user))).toEqual({ ok: true });
+    });
+
+    test("reaps a process stuck inside a native QuickJS function before returning the timeout", async () => {
+        const user = await createUser();
+        const blocked = createCustomTool(user, {
+            code: "export default () => Array.prototype.indexOf.call({ length: Number.MAX_SAFE_INTEGER }, 1);",
+            timeoutMs: 1000,
+        });
+        const spawned = spyOn(Bun, "spawn");
+        try {
+            const started = Date.now();
+            await failure(blocked, {}, "timeout");
+            expect(Date.now() - started).toBeLessThan(3000);
+            expect(spawned).toHaveBeenCalledTimes(1);
+            const child = spawned.mock.results[0]!.value as Bun.Subprocess;
+            expect(child.signalCode).toBe("SIGKILL");
+            expect(() => process.kill(child.pid, 0)).toThrow();
+        } finally {
+            spawned.mockRestore();
+        }
+        expect(await run(createCustomTool(user))).toEqual({ ok: true });
+    });
+
+    test("bounds result size, nesting, indentation and error text before sending them back", async () => {
+        const user = await createUser();
+        const tool = (code: string) => createCustomTool(user, { code: `export default () => { ${code} }`, memoryLimitMb: 64 });
+        expect((await failure(tool("let x = []; for (let i = 0; i < 8000; i++) x = [x]; return x;"))).message).toContain("nesting depth");
+        expect((await failure(tool("return 'x'.repeat(5 * 1024 * 1024);"))).message).toContain("4 MB");
+        const large = await executeCustomTool(tool("return { message: 'x'.repeat(100000) };"), {});
+        expect(large.text).toBe(JSON.stringify(large.value));
+        const error = await failure(tool("throw new Error('🙂'.repeat(10000));"));
+        expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(16 * 1024);
+        expect(error.message).not.toContain("�");
+    });
+
+    test("enforces the global limit across accounts and returns every slot on cancellation", async () => {
+        const users = await Promise.all(Array.from({ length: 5 }, () => createUser()));
+        const tools = users.map((user) => createCustomTool(user, { code: "export default () => { while (true) {} };" }));
+        const controller = new AbortController();
+        const running = Array.from({ length: 16 }, (_, index) => executeCustomTool(tools[index % 4]!, {}, controller.signal));
+        const outcomes = Promise.allSettled(running);
+        try {
+            await failure(tools[4]!, {}, "concurrency_limit");
+        } finally {
+            controller.abort();
+        }
+        for (const result of await outcomes) expect(result).toMatchObject({ status: "rejected", reason: { kind: "cancelled" } });
+        expect(await run(createCustomTool(users[4]!))).toEqual({ ok: true });
     });
 
     test("refuses more concurrent runs than a user is allowed", async () => {
@@ -419,6 +481,39 @@ describe("ctx.fetch", () => {
 });
 
 describe("uploads in a custom tool", () => {
+    test("limits multipart fields, repeated files and aggregate file bytes across concurrent requests", async () => {
+        allowPrivateUpstreams();
+        const user = await createUser();
+        const staged = await createWebStagedUpload(user.id, new File(["small"], "example.txt"));
+        const args = { id: staged.uploadId };
+        let requests = 0;
+        const service = serve(async (request) => {
+            requests++;
+            await request.arrayBuffer();
+            return new Response("retry", { status: 500 });
+        });
+        const tool = createCustomTool(user, {
+            inputSchema: { type: "object", properties: { id: { type: "string", "x-mcp-upload": true } } },
+            allowedHosts: ["127.0.0.1"],
+            code: `export default async (args, ctx) => {
+                const send = (multipart) => ctx.fetch("${service.url}", { method: "POST", multipart });
+                const file = { name: "example", uploadId: args.id };
+                if (args.count) return send(Array(args.count).fill(file));
+                return Promise.all(Array.from({ length: 5 }, () => send([file]).then(r => r.status, err => err.message)));
+            }`,
+        });
+        expect((await failure(tool, { ...args, count: 2 })).message).toContain("once per multipart request");
+        expect((await failure(tool, { ...args, count: 101 })).message).toContain("100 multipart fields");
+        expect(requests).toBe(0);
+        // Keep the fixture tiny and account for it like a full-sized file.
+        db.update(stagedUploads)
+            .set({ actualSizeBytes: 50 * 1024 * 1024 })
+            .where(eq(stagedUploads.publicId, staged.uploadId))
+            .run();
+        expect(await run(tool, args)).toEqual([500, 500, 500, 500, expect.stringContaining("200 MB")]);
+        expect(requests).toBe(4);
+    });
+
     test("are sent from disk as multipart, kept after a failed request and used up by a successful one", async () => {
         allowPrivateUpstreams();
         const user = await createUser();

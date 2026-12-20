@@ -1,8 +1,9 @@
-import { and, asc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import {
     type CustomTool,
     customTools,
     db,
+    localToolDefinitions,
     type McpAssignment,
     type McpServer,
     type McpTool,
@@ -10,6 +11,7 @@ import {
     mcpServers,
     mcpTools,
     type RawToolDefinition,
+    users,
 } from "../db";
 import { extractUploadFields, wireInputSchema } from "./custom-tools";
 
@@ -78,12 +80,24 @@ export const isLinkedServer = (server: Pick<McpServer, "linkedServerId">) => ser
 export const isLocalOnlyServer = (server: Pick<McpServer, "transportMode" | "localConfig">) =>
     isLocalServer(server) && server.localConfig?.localOnly === true;
 
+const ownerEnabled = (server: McpServer) =>
+    !!db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.id, server.userId), isNull(users.disabledAt)))
+        .get();
+
 /** Whether other users may currently reach this server through their linked servers. */
 export const isOfferedToOthers = (server: McpServer) =>
-    server.shareMode === "with_credentials" && server.isEnabled && !isLinkedServer(server) && !isLocalServer(server);
+    server.shareMode === "with_credentials" &&
+    server.isEnabled &&
+    !isLinkedServer(server) &&
+    !isLocalServer(server) &&
+    ownerEnabled(server);
 
 /** Whether other users may currently copy this server's settings into a server of their own. */
-export const isOfferedAsTemplate = (server: McpServer) => server.shareMode === "template" && !isLinkedServer(server);
+export const isOfferedAsTemplate = (server: McpServer) =>
+    server.shareMode === "template" && !isLinkedServer(server) && ownerEnabled(server);
 
 export function toolDescription(definition: RawToolDefinition): string | null {
     return typeof definition.description === "string" ? definition.description : null;
@@ -137,9 +151,25 @@ export function resolveEffectiveTools(input: PolicyInput): EffectiveTool[] {
             .where(and(eq(mcpTools.userId, input.userId), eq(mcpTools.isRemovedUpstream, false), eq(mcpTools.isEnabled, true)))
             .all();
 
+        const local = new Map(
+            db
+                .select({ id: localToolDefinitions.mcpToolId, definition: localToolDefinitions.rawDefinition })
+                .from(localToolDefinitions)
+                .where(
+                    and(
+                        eq(localToolDefinitions.userId, input.userId),
+                        eq(localToolDefinitions.machineId, input.machineId),
+                        eq(localToolDefinitions.isAvailable, true),
+                    ),
+                )
+                .all()
+                .map((row) => [row.id, row.definition]),
+        );
         for (const tool of tools) {
             const server = activeServers.get(tool.mcpServerId);
-            if (!server) continue;
+            if (!server || isLocalOnlyServer(server)) continue;
+            const rawDefinition = isLocalServer(server) ? local.get(tool.id) : tool.rawDefinition;
+            if (!rawDefinition) continue;
             effective.push({
                 targetKind: "mcp_server",
                 mcpToolId: tool.id,
@@ -149,9 +179,9 @@ export function resolveEffectiveTools(input: PolicyInput): EffectiveTool[] {
                 serverSlug: server.slug,
                 upstreamName: tool.upstreamName,
                 exposedName: tool.exposedName,
-                rawDefinition: tool.rawDefinition,
-                description: toolDescription(tool.rawDefinition),
-                inputSchema: toolInputSchema(tool.rawDefinition),
+                rawDefinition,
+                description: toolDescription(rawDefinition),
+                inputSchema: toolInputSchema(rawDefinition),
                 uploadFields: [],
                 sourceScope: serverScopes.get(server.id)!,
                 isLocal: isLocalServer(server),
@@ -229,6 +259,22 @@ export function authorizeToolCall(input: PolicyInput, exposedName: string): Auth
     if (!server.isEnabled) return deny({ reason: "server_disabled", slug: server.slug });
     if (!isAssigned(input, { mcpServerId: server.id })) return deny({ reason: "not_assigned", slug: server.slug });
     if (!tool.isEnabled) return deny({ reason: "tool_disabled", name: tool.exposedName });
+
+    if (isLocalServer(server)) {
+        const reported = db
+            .select({ id: localToolDefinitions.mcpToolId })
+            .from(localToolDefinitions)
+            .where(
+                and(
+                    eq(localToolDefinitions.userId, input.userId),
+                    eq(localToolDefinitions.machineId, input.machineId),
+                    eq(localToolDefinitions.mcpToolId, tool.id),
+                    eq(localToolDefinitions.isAvailable, true),
+                ),
+            )
+            .get();
+        if (!reported || isLocalOnlyServer(server)) return deny({ reason: "not_found" });
+    }
 
     const connection = connectionServer(server, tool.upstreamName);
     if (!connection) return deny({ reason: "no_longer_shared", slug: server.slug });
