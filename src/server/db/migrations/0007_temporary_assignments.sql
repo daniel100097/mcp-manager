@@ -1,0 +1,1 @@
+ALTER TABLE `mcp_assignments` ADD `expires_at` integer;

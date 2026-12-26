@@ -2,6 +2,7 @@ import { and, eq, exists, isNull, lt, or } from "drizzle-orm";
 import { lastSeenBuffer, pruneActivityLogs } from "./audit";
 import { pruneExpiredSessions } from "./auth/session";
 import { db, mcpAssignments, mcpServers, users } from "./db";
+import { isCurrentAssignment, removeExpiredAssignments } from "./domain/assignments";
 import { env } from "./env";
 import { cleanupStagedUploads } from "./uploads/service";
 import { syncTools } from "./upstream/sync";
@@ -12,7 +13,10 @@ const HOUR = 60 * 60_000;
 export async function refreshServers(stopped = () => false) {
     const interval = env().toolSyncIntervalHours;
     const cutoff = new Date(Date.now() - interval * HOUR);
-    const assigned = db.select().from(mcpAssignments).where(eq(mcpAssignments.mcpServerId, mcpServers.id));
+    const assigned = db
+        .select()
+        .from(mcpAssignments)
+        .where(and(eq(mcpAssignments.mcpServerId, mcpServers.id), isCurrentAssignment()));
     const servers = db
         .select({ id: mcpServers.id })
         .from(mcpServers)
@@ -65,6 +69,7 @@ export function startBackgroundTasks(startDelayMs = 10_000): () => void {
     }
 
     schedule(30_000, "flush-last-seen", () => lastSeenBuffer.flush());
+    schedule(60_000, "remove-expired-assignments", removeExpiredAssignments);
     schedule(5 * 60_000, "cleanup-staged-uploads", cleanupStagedUploads);
     schedule(24 * HOUR, "prune-activity-logs", pruneActivityLogs);
     schedule(HOUR, "prune-sessions", pruneExpiredSessions);

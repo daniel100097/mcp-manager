@@ -13,6 +13,7 @@ import {
     type RawToolDefinition,
     users,
 } from "../db";
+import { type AssignmentTarget, isCurrentAssignment, targetCondition } from "./assignments";
 import { extractUploadFields, wireInputSchema } from "./custom-tools";
 
 /** Who is asking: a machine, and the project on it the agent works on, if any. */
@@ -116,7 +117,11 @@ function scopeOf(input: PolicyInput, assignment: McpAssignment): "machine" | "pr
 
 /** The tools an agent gets: everything added to its machine, and everything added to its project. */
 export function resolveEffectiveTools(input: PolicyInput): EffectiveTool[] {
-    const assignments = db.select().from(mcpAssignments).where(eq(mcpAssignments.userId, input.userId)).all();
+    const assignments = db
+        .select()
+        .from(mcpAssignments)
+        .where(and(eq(mcpAssignments.userId, input.userId), isCurrentAssignment()))
+        .all();
 
     const serverScopes = new Map<number, "machine" | "project">();
     const customScopes = new Map<number, "machine" | "project">();
@@ -328,9 +333,7 @@ export function resolveLocalServers(input: PolicyInput): McpServer[] {
 }
 
 /** Whether the server or custom tool is added to the machine or the project in `input`. */
-export function isAssigned(input: PolicyInput, target: { mcpServerId: number } | { customToolId: number }): boolean {
-    const targetIs =
-        "mcpServerId" in target ? eq(mcpAssignments.mcpServerId, target.mcpServerId) : eq(mcpAssignments.customToolId, target.customToolId);
+export function isAssigned(input: PolicyInput, target: AssignmentTarget): boolean {
     const scopeIs =
         input.projectId === null
             ? eq(mcpAssignments.machineId, input.machineId)
@@ -340,7 +343,7 @@ export function isAssigned(input: PolicyInput, target: { mcpServerId: number } |
         db
             .select({ id: mcpAssignments.id })
             .from(mcpAssignments)
-            .where(and(eq(mcpAssignments.userId, input.userId), targetIs, scopeIs))
+            .where(and(eq(mcpAssignments.userId, input.userId), targetCondition(target), scopeIs, isCurrentAssignment()))
             .get() !== undefined
     );
 }

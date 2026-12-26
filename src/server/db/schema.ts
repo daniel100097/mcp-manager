@@ -390,6 +390,8 @@ export const mcpAssignments = sqliteTable(
         customToolId: integer(),
         machineId: integer(),
         projectId: integer(),
+        /** When temporary access ends. Null keeps it until someone removes it. */
+        expiresAt: timestamp(),
         createdAt: createdAt(),
     },
     (t) => [

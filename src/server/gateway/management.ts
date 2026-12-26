@@ -17,7 +17,15 @@ import {
     type Project,
     projects,
 } from "../db";
-import { type AssignmentScope, type AssignmentTarget, addAssignment } from "../domain/assignments";
+import {
+    type AssignmentScope,
+    type AssignmentTarget,
+    accessEnd,
+    addAssignment,
+    isCurrentAssignment,
+    MAX_ACCESS_MINUTES,
+    targetCondition,
+} from "../domain/assignments";
 import { createStaticSecret } from "../domain/credentials";
 import { isLinkedServer, isLocalOnlyServer, isLocalServer } from "../domain/policy";
 import { normalizeProjectKey, normalizeServerSlug, slugifyCredential } from "../domain/slugs";
@@ -59,6 +67,7 @@ const optionalText = z.string().nullish();
 const serverSwitch = z.object({ server: text, enabled: z.boolean() });
 const toolSwitch = z.object({ tool: text, enabled: z.boolean() });
 const placement = z.object({ server: optionalText, custom_tool: optionalText, machine: optionalText, project: optionalText });
+const newPlacement = placement.extend({ expires_in_minutes: z.number().int().min(1).max(MAX_ACCESS_MINUTES).nullish() });
 const newRemoteServer = z.object({
     name: text,
     slug: optionalText,
@@ -102,7 +111,7 @@ const TOOLS: Record<string, (gateway: GatewayContext, args: Record<string, unkno
     [GET_SETUP]: async (gateway) => done(setup(gateway)),
     [SET_SERVER_ENABLED]: tool(serverSwitch, setServerEnabled),
     [SET_TOOL_ENABLED]: tool(toolSwitch, setToolEnabled),
-    [ASSIGN]: tool(placement, assign),
+    [ASSIGN]: tool(newPlacement, assign),
     [UNASSIGN]: tool(placement, unassign),
     [CREATE_REMOTE_SERVER]: tool(newRemoteServer, createRemoteServer),
     [CREATE_LOCAL_SERVER]: tool(newLocalServer, createLocalServer),
@@ -166,8 +175,19 @@ export function managementToolDefinitions(): ToolDefinition[] {
         {
             name: ASSIGN,
             description:
-                "Add an MCP server or custom tool to a machine (available there in every project) or to one project on a machine. A project always has everything its machine has.",
-            inputSchema: { type: "object", properties: scope },
+                "Add an MCP server or custom tool to a machine (available there in every project) or to one project on a machine. A project always has everything its machine has. With expires_in_minutes it is removed again by itself.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...scope,
+                    expires_in_minutes: {
+                        type: "integer",
+                        minimum: 1,
+                        maximum: MAX_ACCESS_MINUTES,
+                        description: "Give access only for this long; without it, access stays until it is removed",
+                    },
+                },
+            },
         },
         {
             name: UNASSIGN,
@@ -262,12 +282,17 @@ function setup(gateway: GatewayContext) {
         .all();
     const custom = db.select().from(customTools).where(eq(customTools.userId, userId)).orderBy(asc(customTools.slug)).all();
     const stored = db.select().from(credentials).where(eq(credentials.userId, userId)).orderBy(asc(credentials.slug)).all();
-    const assignments = db.select().from(mcpAssignments).where(eq(mcpAssignments.userId, userId)).all();
+    const assignments = db
+        .select()
+        .from(mcpAssignments)
+        .where(and(eq(mcpAssignments.userId, userId), isCurrentAssignment()))
+        .all();
 
     const machineSlug = (id: number) => userMachines.find((machine) => machine.id === id)?.slug ?? null;
 
     const addedTo = (isTarget: (assignment: McpAssignment) => boolean) => {
         const targeted = assignments.filter(isTarget);
+        const temporary = targeted.filter((assignment) => assignment.expiresAt !== null);
         return {
             added_to_machines: targeted.flatMap((assignment) =>
                 assignment.machineId === null ? [] : (machineSlug(assignment.machineId) ?? []),
@@ -275,6 +300,16 @@ function setup(gateway: GatewayContext) {
             added_to_projects: targeted.flatMap((assignment) => {
                 const project = userProjects.find((candidate) => candidate.id === assignment.projectId);
                 return project ? [{ project: project.projectKey, machine: machineSlug(project.machineId) }] : [];
+            }),
+            ...(temporary.length > 0 && {
+                temporary_access: temporary.map((assignment) => {
+                    const project = userProjects.find((candidate) => candidate.id === assignment.projectId);
+                    return {
+                        machine: machineSlug(project?.machineId ?? assignment.machineId!),
+                        project: project?.projectKey ?? null,
+                        expires_at: assignment.expiresAt,
+                    };
+                }),
             }),
         };
     };
@@ -441,7 +476,22 @@ function resolvePlacement(gateway: GatewayContext, input: Placement): ResolvedPl
 
 const isRefusal = (resolved: ResolvedPlacement | ManagementOutcome): resolved is ManagementOutcome => "ok" in resolved;
 
-function assign(gateway: GatewayContext, input: Placement): ManagementOutcome {
+function placedAssignment(userId: number, { target, project, machineId }: ResolvedPlacement): McpAssignment | undefined {
+    return db
+        .select()
+        .from(mcpAssignments)
+        .where(
+            and(
+                eq(mcpAssignments.userId, userId),
+                targetCondition(target),
+                project ? eq(mcpAssignments.projectId, project.id) : eq(mcpAssignments.machineId, machineId!),
+                isCurrentAssignment(),
+            ),
+        )
+        .get();
+}
+
+function assign(gateway: GatewayContext, input: z.infer<typeof newPlacement>): ManagementOutcome {
     const resolved = resolvePlacement(gateway, input);
     if (isRefusal(resolved)) return resolved;
     const { server, project, label, scope } = resolved;
@@ -458,32 +508,30 @@ function assign(gateway: GatewayContext, input: Placement): ManagementOutcome {
     }
 
     const assignmentScope: AssignmentScope = project ? { project } : { machineId: resolved.machineId! };
-    const added = addAssignment(gateway.userId, resolved.target, assignmentScope);
+    const expiresAt = accessEnd(input.expires_in_minutes);
+    const added = addAssignment(gateway.userId, resolved.target, assignmentScope, expiresAt);
     if (!added.ok && added.refusal === "on_project_machine") {
         return refused(`The machine of ${scope} already has \`${label}\`, so the project has it too.`);
     }
 
-    return done({ added: label, to: scope });
+    if (!added.ok) {
+        // Adding it again is fine, but must not look like it changed when access ends.
+        const existing = placedAssignment(gateway.userId, resolved);
+        if (existing?.expiresAt || expiresAt) {
+            const end = existing?.expiresAt ? `until ${existing.expiresAt.toISOString()}` : "without a time limit";
+            return refused(`\`${label}\` is already added to ${scope} ${end}. The account owner can change that in the web UI.`);
+        }
+    }
+
+    return done({ added: label, to: scope, ...(expiresAt && { expires_at: expiresAt }) });
 }
 
 function unassign(gateway: GatewayContext, input: Placement): ManagementOutcome {
     const resolved = resolvePlacement(gateway, input);
     if (isRefusal(resolved)) return resolved;
-    const { target, project, label, scope } = resolved;
+    const { label, scope } = resolved;
 
-    const assignment = db
-        .select()
-        .from(mcpAssignments)
-        .where(
-            and(
-                eq(mcpAssignments.userId, gateway.userId),
-                "mcpServerId" in target
-                    ? eq(mcpAssignments.mcpServerId, target.mcpServerId)
-                    : eq(mcpAssignments.customToolId, target.customToolId),
-                project ? eq(mcpAssignments.projectId, project.id) : eq(mcpAssignments.machineId, resolved.machineId!),
-            ),
-        )
-        .get();
+    const assignment = placedAssignment(gateway.userId, resolved);
     if (!assignment) return refused(`\`${label}\` is not added to ${scope}.`);
 
     db.delete(mcpAssignments).where(eq(mcpAssignments.id, assignment.id)).run();

@@ -1,6 +1,7 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db, isUniqueViolation, machines, machineTokens, mcpAssignments, projects } from "../db";
+import { isCurrentAssignment } from "../domain/assignments";
 import { normalizeProjectKey } from "../domain/slugs";
 import { invalid, protectedProcedure, router } from "../trpc";
 import {
@@ -32,7 +33,7 @@ export const projectsRouter = router({
             db
                 .select()
                 .from(mcpAssignments)
-                .where(and(eq(mcpAssignments.userId, userId), scope))
+                .where(and(eq(mcpAssignments.userId, userId), scope, isCurrentAssignment()))
                 .orderBy(asc(mcpAssignments.id))
                 .all();
 

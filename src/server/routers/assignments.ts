@@ -1,7 +1,15 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { customTools, db, machines, mcpAssignments, mcpServers, projects } from "../db";
-import { type AssignmentScope, type AssignmentTarget, addAssignment } from "../domain/assignments";
+import {
+    type AssignmentScope,
+    type AssignmentTarget,
+    accessEnd,
+    addAssignment,
+    isCurrentAssignment,
+    MAX_ACCESS_MINUTES,
+    setAssignmentEnd,
+} from "../domain/assignments";
 import { invalid, notFound, protectedProcedure, router } from "../trpc";
 import { recordId } from "./shared";
 
@@ -9,6 +17,9 @@ const REFUSALS = {
     already_added: "That target is already assigned to this scope.",
     on_project_machine: "The project's machine already has this, so the project has it too.",
 };
+
+/** How long access lasts from now. The server adds it to its own clock, which may differ from the browser's. */
+const accessMinutes = z.number().int().min(1).max(MAX_ACCESS_MINUTES);
 
 export const assignmentsRouter = router({
     /** Adds an MCP server or a custom tool to a machine, for every project there, or to one project. */
@@ -19,6 +30,8 @@ export const assignmentsRouter = router({
                 customToolId: recordId.nullish(),
                 machineId: recordId.nullish(),
                 projectId: recordId.nullish(),
+                /** Removes the assignment by itself after this long. Without it, the assignment stays. */
+                expiresInMinutes: accessMinutes.nullish(),
             }),
         )
         .mutation(({ ctx, input }) => {
@@ -66,13 +79,28 @@ export const assignmentsRouter = router({
                 invalid("scope", "An assignment must target either a machine or a project, not both.");
             }
 
-            const added = addAssignment(userId, target, scope);
+            const added = addAssignment(userId, target, scope, accessEnd(input.expiresInMinutes));
             if (!added.ok) invalid("mcpServerId", REFUSALS[added.refusal]);
 
             return {
                 id: added.assignment.id,
-                message: "mcpServerId" in target ? "MCP server assigned." : "Custom tool assigned.",
+                message: `${"mcpServerId" in target ? "MCP server" : "Custom tool"} assigned${added.assignment.expiresAt ? " temporarily" : ""}.`,
             };
+        }),
+
+    /** Restarts the time limit of an assignment from now, or lifts it with null. */
+    setTimeLimit: protectedProcedure
+        .input(z.object({ id: recordId, expiresInMinutes: accessMinutes.nullable() }))
+        .mutation(({ ctx, input }) => {
+            const assignment = db
+                .select()
+                .from(mcpAssignments)
+                .where(and(eq(mcpAssignments.id, input.id), eq(mcpAssignments.userId, ctx.user.id), isCurrentAssignment()))
+                .get();
+            if (!assignment) notFound("Assignment");
+
+            setAssignmentEnd(assignment, accessEnd(input.expiresInMinutes));
+            return { message: input.expiresInMinutes === null ? "Time limit removed." : "Time limit set." };
         }),
 
     delete: protectedProcedure.input(z.object({ id: recordId })).mutation(({ ctx, input }) => {

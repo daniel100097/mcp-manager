@@ -21,7 +21,7 @@ import {
     type OAuthServerConfig,
     users,
 } from "../db";
-import { placements } from "../domain/assignments";
+import { isCurrentAssignment, placements } from "../domain/assignments";
 import { createStaticSecret, sealPayload } from "../domain/credentials";
 import {
     isLinkedServer,
@@ -449,7 +449,7 @@ export const mcpServersRouter = router({
             db
                 .select({ mcpServerId: mcpAssignments.mcpServerId, total: count() })
                 .from(mcpAssignments)
-                .where(and(eq(mcpAssignments.userId, userId), isNotNull(mcpAssignments.mcpServerId)))
+                .where(and(eq(mcpAssignments.userId, userId), isNotNull(mcpAssignments.mcpServerId), isCurrentAssignment()))
                 .groupBy(mcpAssignments.mcpServerId)
                 .all()
                 .map((row) => [row.mcpServerId, row.total]),

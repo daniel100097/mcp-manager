@@ -174,7 +174,8 @@ function AgentManagementCard({ enabled }: { enabled: boolean }) {
             <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground">
                 <p>
                     When on, every agent connected with one of your machine tokens can view your setup, switch servers and tools on or off,
-                    add or remove them on machines and projects, create new MCP servers, and store or replace credentials.
+                    add or remove them on machines and projects, create new MCP servers, and store or replace credentials. They can also add
+                    a server again after temporary access to it has ended.
                 </p>
                 <p>
                     Agents can never read a stored secret, delete anything, or change the URL or command of an existing server. Local

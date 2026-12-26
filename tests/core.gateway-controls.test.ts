@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
 import { eq } from "drizzle-orm";
 import { activityLogs, db, mcpAssignments, mcpCatalogs, oauthFlows, sessions, users } from "../src/server/db";
@@ -7,7 +7,19 @@ import { sessionPool } from "../src/server/upstream/client";
 import { saveListedTools, scheduledSyncsSettled, syncTools } from "../src/server/upstream/sync";
 import { caller, createMachine, createProject, createUser } from "./helpers";
 import { allowPrivateUpstreams, createCredential, createServer, reloadServer, serve, setUpCoreTests, startUpstream } from "./helpers.core";
-import { assign, callTool, createToken, device, lastActivity, listedTools, mcp, modernMcp, rpc, send } from "./helpers.gateway";
+import {
+    assign,
+    callTool,
+    createLocalServer,
+    createToken,
+    device,
+    lastActivity,
+    listedTools,
+    mcp,
+    modernMcp,
+    rpc,
+    send,
+} from "./helpers.gateway";
 
 setUpCoreTests();
 
@@ -25,6 +37,7 @@ test("startup clears expired data and resumes interrupted syncs even with the sc
     const auth = createServer(user, { endpointUrl: upstream.url, syncStatus: "auth_required" });
     assign(auth, machine);
     assign(stale, machine);
+    db.insert(mcpAssignments).values({ userId: user.id, mcpServerId: server.id, machineId: machine.id, expiresAt: old }).run();
     const stop = startBackgroundTasks(0);
     try {
         for (let i = 0; i < 100 && reloadServer(server).syncStatus === "pending"; i++) await Bun.sleep(10);
@@ -33,6 +46,13 @@ test("startup clears expired data and resumes interrupted syncs even with the sc
         expect(db.select().from(sessions).all()).toEqual([]);
         expect(db.select().from(oauthFlows).all()).toEqual([]);
         expect(db.select().from(activityLogs).all()).toEqual([]);
+        expect(
+            db
+                .select()
+                .from(mcpAssignments)
+                .all()
+                .map((assignment) => assignment.mcpServerId),
+        ).toEqual([auth.id, stale.id]);
     } finally {
         stop();
     }
@@ -83,6 +103,37 @@ test("scoped instructions and bridge revisions follow approved definitions and c
     db.update(users).set({ disabledAt: new Date() }).where(eq(users.id, laptop.user.id)).run();
     expect((await send(laptop, "/bridge/servers", { headers })).status).toBe(401);
     expect((await mcp(laptop, "tools/list")).status).toBe(401);
+});
+
+test("when temporary access ends, calls are denied and the bridge sees a new revision without the server", async () => {
+    const laptop = await device();
+    const remote = createServer(laptop.user, { slug: "admin" });
+    const local = createLocalServer(laptop.user, { slug: "shell" });
+    saveListedTools(remote, [{ name: "drop_table", inputSchema: { type: "object" } }], null);
+    const headers = { "x-mcp-bridge": "1.0.2" };
+    const bridge = async (path: string) => (await send(laptop, `/bridge/${path}`, { headers })).json();
+    const without = (await bridge("revision")).revision;
+
+    const api = caller(laptop.user);
+    await api.assignments.create({ mcpServerId: remote.id, machineId: laptop.machine.id, expiresInMinutes: 15 });
+    await api.assignments.create({ mcpServerId: local.id, machineId: laptop.machine.id, expiresInMinutes: 15 });
+    expect((await listedTools(laptop)).map((tool) => tool.name)).toEqual(["drop_table"]);
+    expect((await bridge("servers")).servers).toMatchObject([{ slug: "shell" }]);
+    expect((await bridge("revision")).revision).not.toBe(without);
+
+    setSystemTime(new Date(Date.now() + 15 * 60_000));
+    try {
+        expect(await callTool(laptop, "drop_table")).toMatchObject({
+            failed: true,
+            text: "`admin` is not assigned to this machine or project.",
+        });
+        expect(lastActivity()).toMatchObject({ status: "denied", toolName: "drop_table" });
+        expect(await listedTools(laptop)).toEqual([]);
+        expect((await bridge("servers")).servers).toEqual([]);
+        expect((await bridge("revision")).revision).toBe(without);
+    } finally {
+        setSystemTime();
+    }
 });
 
 test("remote prompts and resources are opt-in, scoped, routed by advertised names and audited without content", async () => {

@@ -1,9 +1,17 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { db, type Machine, mcpAssignments, mcpServers, type Project, type User } from "../src/server/db";
+import { removeExpiredAssignments } from "../src/server/domain/assignments";
 import { authorizeToolCall, denialMessage, resolveEffectiveTools } from "../src/server/domain/policy";
 import { caller, createMachine, createProject, createUser } from "./helpers";
 import { assign, createCustomTool, createServer, createTool, expectInvalid, expectNotFound } from "./helpers.app";
+
+afterEach(() => {
+    setSystemTime();
+});
+
+const MINUTE = 60_000;
+const minutesLater = (minutes: number) => setSystemTime(new Date(Date.now() + minutes * MINUTE));
 
 function tracker(user: User) {
     const server = createServer(user, { name: "YouTrack", slug: "yt", endpointUrl: "https://yt.example.com/mcp" });
@@ -110,4 +118,109 @@ test("an assignment names one target and one place, all of them the user's own",
     expect((await api.assignments.create({ customToolId: tool.id, projectId: project.id })).message).toBe("Custom tool assigned.");
     expect(toolNames(user, machine, project)).toEqual([tool.exposedName]);
     expect(toolNames(user, machine)).toEqual([]);
+});
+
+test("temporary access ends on time, without waiting for cleanup, and can be given again", async () => {
+    setSystemTime(new Date("2026-12-26T12:00:00Z"));
+    const user = await createUser();
+    const api = caller(user);
+    const machine = createMachine(user);
+    const server = tracker(user);
+    const permanent = createCustomTool(user);
+    assign(permanent, machine);
+    const call = () => authorizeToolCall({ userId: user.id, machineId: machine.id, projectId: null }, "get_issue");
+
+    const added = await api.assignments.create({ mcpServerId: server.id, machineId: machine.id, expiresInMinutes: 60 });
+    expect(added.message).toBe("MCP server assigned temporarily.");
+    const expiresAt = new Date("2026-12-26T13:00:00Z");
+    expect((await api.mcpServers.get({ id: server.id })).placements.usedIn).toMatchObject([{ machineId: machine.id, expiresAt }]);
+
+    minutesLater(59);
+    expect(toolNames(user, machine)).toEqual(["get_issue", permanent.exposedName]);
+    expect(call().ok).toBe(true);
+
+    minutesLater(1);
+    expect(toolNames(user, machine)).toEqual([permanent.exposedName]);
+    expect(call()).toEqual({ ok: false, denial: { reason: "not_assigned", slug: "yt" } });
+    expect((await api.machines.get({ id: machine.id })).assignments.map((listed) => listed.customToolId)).toEqual([permanent.id]);
+    expect((await api.mcpServers.list()).servers[0]!.usedInCount).toBe(0);
+    const { placements } = await api.mcpServers.get({ id: server.id });
+    expect(placements).toMatchObject({ usedIn: [], available: [{ machineId: machine.id }] });
+    // Too late to extend it: that would bring back access that has ended.
+    await expectNotFound(api.assignments.setTimeLimit({ id: added.id, expiresInMinutes: 60 }));
+
+    // The ended assignment is still stored, and neither blocks a new one nor survives cleanup.
+    expect(db.select().from(mcpAssignments).all()).toHaveLength(2);
+    await api.assignments.create({ mcpServerId: server.id, machineId: machine.id, expiresInMinutes: 15 });
+    expect(call().ok).toBe(true);
+    removeExpiredAssignments();
+    expect(db.select().from(mcpAssignments).all()).toHaveLength(2);
+    minutesLater(15);
+    removeExpiredAssignments();
+    expect(db.select().from(mcpAssignments).all()).toMatchObject([{ customToolId: permanent.id }]);
+});
+
+test("a time limit can be set, restarted and lifted by the owner only", async () => {
+    const user = await createUser();
+    const api = caller(user);
+    const machine = createMachine(user);
+    const server = tracker(user);
+    const { id } = await api.assignments.create({ mcpServerId: server.id, machineId: machine.id });
+
+    expect((await api.assignments.setTimeLimit({ id, expiresInMinutes: 30 })).message).toBe("Time limit set.");
+    minutesLater(20);
+    await api.assignments.setTimeLimit({ id, expiresInMinutes: 30 });
+    minutesLater(20);
+    expect(toolNames(user, machine)).toEqual(["get_issue"]);
+
+    await expectNotFound(caller(await createUser()).assignments.setTimeLimit({ id, expiresInMinutes: null }));
+    await expect(api.assignments.setTimeLimit({ id, expiresInMinutes: 0 })).rejects.toThrow();
+    await expect(
+        api.assignments.create({ mcpServerId: server.id, machineId: createMachine(user).id, expiresInMinutes: 0.5 }),
+    ).rejects.toThrow();
+
+    expect((await api.assignments.setTimeLimit({ id, expiresInMinutes: null })).message).toBe("Time limit removed.");
+    minutesLater(600);
+    expect(toolNames(user, machine)).toEqual(["get_issue"]);
+});
+
+test("temporary access on a machine never cuts short what its projects have for longer", async () => {
+    const user = await createUser();
+    const api = caller(user);
+    const machine = createMachine(user);
+    const [kept, brief, later] = [createProject(machine), createProject(machine), createProject(machine)];
+    const server = tracker(user);
+    const projectIds = () =>
+        db
+            .select()
+            .from(mcpAssignments)
+            .all()
+            .flatMap((assignment) => assignment.projectId ?? []);
+    assign(server, kept);
+    await api.assignments.create({ mcpServerId: server.id, projectId: brief.id, expiresInMinutes: 15 });
+
+    // The machine has it for an hour: longer than one project, not as long as the other.
+    const onMachine = await api.assignments.create({ mcpServerId: server.id, machineId: machine.id, expiresInMinutes: 60 });
+    expect(projectIds()).toEqual([kept.id]);
+
+    // A project can still get it for longer than its machine, but not for less.
+    expect(
+        await expectInvalid(api.assignments.create({ mcpServerId: server.id, projectId: later.id, expiresInMinutes: 30 }), "mcpServerId"),
+    ).toBe("The project's machine already has this, so the project has it too.");
+    expect((await api.mcpServers.get({ id: server.id })).placements.available.map((place) => place.projectId)).toEqual([
+        brief.id,
+        later.id,
+    ]);
+    await api.assignments.create({ mcpServerId: server.id, projectId: later.id, expiresInMinutes: 120 });
+
+    minutesLater(60);
+    expect(toolNames(user, machine)).toEqual([]);
+    expect(toolNames(user, machine, brief)).toEqual([]);
+    expect(toolNames(user, machine, kept)).toEqual(["get_issue"]);
+    expect(toolNames(user, machine, later)).toEqual(["get_issue"]);
+
+    // For good on the machine, the projects need none of their own.
+    setSystemTime();
+    await api.assignments.setTimeLimit({ id: onMachine.id, expiresInMinutes: null });
+    expect(projectIds()).toEqual([]);
 });

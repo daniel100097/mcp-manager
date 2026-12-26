@@ -218,6 +218,19 @@ before approving. Each machine has its own local definitions. Disable a tool whi
 **Activity** supports paging, date ranges, method, token and failure filters, and CSV and NDJSON downloads.
 Failed remote tools can log a sanitized error excerpt. Avoid including private information in error messages.
 
+### Temporary access
+
+Give agents a powerful server only while they need it. On a machine or project page, pick a time under **Add for…**
+in place of **Add**. The server or custom tool is removed again when the time is up. A badge counts down, and
+**Change time** restarts the limit from now or lifts it. **Remove** ends access early.
+
+The gateway checks the end time on every call, so calls through it and calls to supervised local tools are denied from
+that moment. A call already running is allowed to finish. The bridge stops local servers at its next check, up to
+30 seconds later. Until then, tools of a local-only server still work, because their calls never reach the gateway.
+
+If **Settings → Agent management** is on, agents can add servers themselves, including one whose time is up. Keep it off
+where the time limit has to hold.
+
 ## Rate limits and custom tool execution
 
 The gateway and bridge share 120 requests per minute per machine token. Project auto-discovery allows 30 new

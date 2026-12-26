@@ -601,3 +601,38 @@ test("an agent rotating a credential refreshes enabled remotes immediately and d
     }
     expect(core.scheduleSync.mock.calls).toEqual([[source.id], [disabled.id]]);
 });
+
+test("agents can add a server for a limited time and are told when they can not change an existing limit", async () => {
+    const laptop = await agent();
+    const tracker = createServer(laptop.user, { slug: "tracker" });
+    const place = { server: "tracker", machine: "laptop" };
+
+    const added = JSON.parse((await manage(laptop, "assign", { ...place, expires_in_minutes: 30 })).text);
+    const [stored] = assignments();
+    expect(added).toEqual({ added: "tracker", to: "machine `laptop`", expires_at: stored!.expiresAt!.toISOString() });
+    expect(Math.abs(stored!.expiresAt!.getTime() - Date.now() - 30 * 60_000)).toBeLessThan(10_000);
+    const setup = JSON.parse((await manage(laptop, "get_setup")).text);
+    expect(setup.mcp_servers[0]).toMatchObject({
+        added_to_machines: ["laptop"],
+        temporary_access: [{ machine: "laptop", project: null, expires_at: added.expires_at }],
+    });
+
+    // Neither a longer time nor none at all replaces the limit, and the answer says so.
+    for (const args of [place, { ...place, expires_in_minutes: 600 }]) {
+        expect(await manage(laptop, "assign", args)).toEqual({
+            failed: true,
+            text: `\`tracker\` is already added to machine \`laptop\` until ${added.expires_at}. The account owner can change that in the web UI.`,
+        });
+    }
+    expect((await manage(laptop, "assign", { ...place, expires_in_minutes: 0 })).failed).toBe(true);
+    expect(assignments()).toEqual([stored!]);
+
+    // One that has ended counts as not added.
+    db.update(mcpAssignments)
+        .set({ expiresAt: new Date(0) })
+        .where(eq(mcpAssignments.mcpServerId, tracker.id))
+        .run();
+    expect((await manage(laptop, "unassign", place)).text).toBe("`tracker` is not added to machine `laptop`.");
+    expect((await manage(laptop, "assign", place)).failed).toBe(false);
+    expect(assignments()).toMatchObject([{ mcpServerId: tracker.id, expiresAt: null }]);
+});

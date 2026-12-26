@@ -1,11 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
 import { FolderKanban, Monitor, X } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router";
+import { ACCESS_DURATIONS, TimeLeft } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
+import { OptionalSelect } from "@/components/app/optional-select";
 import { SectionCard } from "@/components/app/section-card";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useActionHandlers } from "@/lib/actions";
 import { fieldErrors, useTRPC } from "@/lib/trpc";
@@ -35,6 +38,9 @@ export function UsedInCard({
 }) {
     const trpc = useTRPC();
     const [removing, setRemoving] = useState<Place | null>(null);
+    /** Minutes the next place gets it for. Empty for no time limit. */
+    const [duration, setDuration] = useState("");
+    const durationId = useId();
     const { usedIn, available } = placements;
 
     const add = useMutation(trpc.assignments.create.mutationOptions({ ...useActionHandlers() }));
@@ -47,7 +53,11 @@ export function UsedInCard({
     const addTo = (key: string) => {
         const place = available.find((candidate) => placeKey(candidate) === key);
         if (!place) return;
-        add.mutate({ ...target, ...(place.projectId ? { projectId: place.projectId } : { machineId: place.machineId }) });
+        add.mutate({
+            ...target,
+            ...(place.projectId ? { projectId: place.projectId } : { machineId: place.machineId }),
+            expiresInMinutes: duration ? Number(duration) : null,
+        });
     };
 
     return (
@@ -78,6 +88,7 @@ export function UsedInCard({
                             <span className="truncate font-normal text-muted-foreground">
                                 {place.projectId ? `on ${place.machineName}` : "every project"}
                             </span>
+                            {place.expiresAt && <TimeLeft expiresAt={place.expiresAt} />}
                         </Link>
                         <button
                             type="button"
@@ -91,34 +102,48 @@ export function UsedInCard({
                 ))}
 
                 {available.length > 0 ? (
-                    // Stays empty, so that it reads as an action and can add one place after another.
-                    <Select value="" onValueChange={addTo} disabled={add.isPending}>
-                        <SelectTrigger aria-label={`Add ${name} to a machine or project`} className="w-64 max-w-full min-w-0">
-                            <SelectValue placeholder="Add to a machine or project…" />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {machines.length > 0 && (
-                                <SelectGroup>
-                                    <SelectLabel>Machines (every project there)</SelectLabel>
-                                    {machines.map((place) => (
-                                        <SelectItem key={placeKey(place)} value={placeKey(place)}>
-                                            {place.machineName}
-                                        </SelectItem>
-                                    ))}
-                                </SelectGroup>
-                            )}
-                            {projects.length > 0 && (
-                                <SelectGroup>
-                                    <SelectLabel>Single projects</SelectLabel>
-                                    {projects.map((place) => (
-                                        <SelectItem key={placeKey(place)} value={placeKey(place)}>
-                                            {placeLabel(place)}
-                                        </SelectItem>
-                                    ))}
-                                </SelectGroup>
-                            )}
-                        </SelectContent>
-                    </Select>
+                    <div className="flex max-w-full flex-wrap items-center gap-2">
+                        <Label htmlFor={durationId} className="sr-only">
+                            Time limit for the machine or project you add next
+                        </Label>
+                        <div className="w-40">
+                            <OptionalSelect
+                                id={durationId}
+                                value={duration}
+                                onChange={setDuration}
+                                noneLabel="No time limit"
+                                options={ACCESS_DURATIONS.map(({ value, label }) => ({ value, label: `For ${label}` }))}
+                            />
+                        </div>
+                        {/* Stays empty, so that it reads as an action and can add one place after another. */}
+                        <Select value="" onValueChange={addTo} disabled={add.isPending}>
+                            <SelectTrigger aria-label={`Add ${name} to a machine or project`} className="w-64 max-w-full min-w-0">
+                                <SelectValue placeholder="Add to a machine or project…" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {machines.length > 0 && (
+                                    <SelectGroup>
+                                        <SelectLabel>Machines (every project there)</SelectLabel>
+                                        {machines.map((place) => (
+                                            <SelectItem key={placeKey(place)} value={placeKey(place)}>
+                                                {place.machineName}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectGroup>
+                                )}
+                                {projects.length > 0 && (
+                                    <SelectGroup>
+                                        <SelectLabel>Single projects</SelectLabel>
+                                        {projects.map((place) => (
+                                            <SelectItem key={placeKey(place)} value={placeKey(place)}>
+                                                {placeLabel(place)}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectGroup>
+                                )}
+                            </SelectContent>
+                        </Select>
+                    </div>
                 ) : (
                     usedIn.length === 0 && (
                         <p className="text-sm text-muted-foreground">

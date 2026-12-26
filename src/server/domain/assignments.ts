@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
 import { db, isUniqueViolation, type McpAssignment, machines, mcpAssignments, type Project, projects } from "../db";
 
 /** What an assignment adds: an MCP server or a custom tool. */
@@ -19,25 +19,67 @@ export function targetCondition(target: AssignmentTarget) {
 }
 
 /**
- * Adds `target` to `scope`. Projects get everything their machine has, so adding to a machine takes the
- * target off that machine's projects, and adding to a project whose machine has it is refused.
+ * Matches assignments that apply right now. Every read that grants or shows access uses it, so temporary
+ * access ends on time however late `removeExpiredAssignments` runs.
+ */
+export const isCurrentAssignment = () => or(isNull(mcpAssignments.expiresAt), gt(mcpAssignments.expiresAt, new Date()));
+
+const isExpiredAssignment = () => lte(mcpAssignments.expiresAt, new Date());
+
+export function removeExpiredAssignments(): void {
+    db.delete(mcpAssignments).where(isExpiredAssignment()).run();
+}
+
+/** The longest temporary access that can be given at once. */
+export const MAX_ACCESS_MINUTES = 365 * 24 * 60;
+
+/** When access given now for `minutes` ends. Null for access without a time limit. */
+export const accessEnd = (minutes: number | null | undefined) => (minutes == null ? null : new Date(Date.now() + minutes * 60_000));
+
+/** Whether access ending at `end` lasts at least as long as access ending at `other`. */
+const lastsAsLong = (end: Date | null, other: Date | null) => end === null || (other !== null && end >= other);
+
+/** Takes `target` off the machine's projects where the machine now has it for at least as long. */
+function removeRedundantOnProjects(machineId: number, target: AssignmentTarget, expiresAt: Date | null): void {
+    const onMachine = db.select({ id: projects.id }).from(projects).where(eq(projects.machineId, machineId));
+    db.delete(mcpAssignments)
+        .where(
+            and(
+                inArray(mcpAssignments.projectId, onMachine),
+                targetCondition(target),
+                expiresAt ? lte(mcpAssignments.expiresAt, expiresAt) : undefined,
+            ),
+        )
+        .run();
+}
+
+/**
+ * Adds `target` to `scope`, until `expiresAt` if that is given. Projects get everything their machine has, so
+ * adding to a machine takes the target off that machine's projects, and adding to a project whose machine has
+ * it is refused. A project assignment that outlasts the machine's stays, or the project would lose it early.
  */
 export function addAssignment(
     userId: number,
     target: AssignmentTarget,
     scope: AssignmentScope,
+    expiresAt: Date | null = null,
 ): { ok: true; assignment: McpAssignment } | { ok: false; refusal: AssignmentRefusal } {
     if ("project" in scope) {
         const onMachine = db
-            .select({ id: mcpAssignments.id })
+            .select({ expiresAt: mcpAssignments.expiresAt })
             .from(mcpAssignments)
-            .where(and(eq(mcpAssignments.machineId, scope.project.machineId), targetCondition(target)))
+            .where(and(eq(mcpAssignments.machineId, scope.project.machineId), targetCondition(target), isCurrentAssignment()))
             .get();
-        if (onMachine) return { ok: false, refusal: "on_project_machine" };
+        if (onMachine && lastsAsLong(onMachine.expiresAt, expiresAt)) return { ok: false, refusal: "on_project_machine" };
     }
 
     try {
         const assignment = db.transaction((tx) => {
+            // One that ended but is still stored would count as already added.
+            tx.delete(mcpAssignments)
+                .where(and(eq(mcpAssignments.userId, userId), isExpiredAssignment()))
+                .run();
+
             const created = tx
                 .insert(mcpAssignments)
                 .values({
@@ -46,23 +88,12 @@ export function addAssignment(
                     customToolId: "customToolId" in target ? target.customToolId : null,
                     machineId: "machineId" in scope ? scope.machineId : null,
                     projectId: "project" in scope ? scope.project.id : null,
+                    expiresAt,
                 })
                 .returning()
                 .get();
 
-            if ("machineId" in scope) {
-                const projectIds = tx
-                    .select({ id: projects.id })
-                    .from(projects)
-                    .where(eq(projects.machineId, scope.machineId))
-                    .all()
-                    .map((project) => project.id);
-                if (projectIds.length > 0) {
-                    tx.delete(mcpAssignments)
-                        .where(and(inArray(mcpAssignments.projectId, projectIds), targetCondition(target)))
-                        .run();
-                }
-            }
+            if ("machineId" in scope) removeRedundantOnProjects(scope.machineId, target, expiresAt);
 
             return created;
         });
@@ -73,10 +104,24 @@ export function addAssignment(
     }
 }
 
+/** Lets an assignment end at `expiresAt` instead of when it did before, or never. */
+export function setAssignmentEnd(assignment: McpAssignment, expiresAt: Date | null): void {
+    db.transaction((tx) => {
+        tx.update(mcpAssignments).set({ expiresAt }).where(eq(mcpAssignments.id, assignment.id)).run();
+
+        if (assignment.machineId === null) return;
+        const target =
+            assignment.mcpServerId === null ? { customToolId: assignment.customToolId! } : { mcpServerId: assignment.mcpServerId };
+        removeRedundantOnProjects(assignment.machineId, target, expiresAt);
+    });
+}
+
 /** A machine, or a project on a machine, that an MCP server or custom tool is or can be added to. */
 export interface Place {
     /** The assignment that adds it there. Null for a place it can still be added to. */
     assignmentId: number | null;
+    /** When temporary access there ends. */
+    expiresAt: Date | null;
     machineId: number;
     machineName: string;
     projectId: number | null;
@@ -86,7 +131,7 @@ export interface Place {
 /** Where an MCP server or custom tool is added, and where it can still be added, machines first. */
 export interface Placements {
     usedIn: Place[];
-    /** Leaves out projects whose machine has it, because they have it already. */
+    /** Leaves out projects whose machine has it for good, because they have it already. */
     available: Place[];
 }
 
@@ -94,7 +139,7 @@ export function placements(userId: number, target: AssignmentTarget): Placements
     const assignments = db
         .select()
         .from(mcpAssignments)
-        .where(and(eq(mcpAssignments.userId, userId), targetCondition(target)))
+        .where(and(eq(mcpAssignments.userId, userId), targetCondition(target), isCurrentAssignment()))
         .all();
     const userMachines = db.select().from(machines).where(eq(machines.userId, userId)).orderBy(asc(machines.name)).all();
     const userProjects = db.select().from(projects).where(eq(projects.userId, userId)).orderBy(asc(projects.name)).all();
@@ -108,6 +153,7 @@ export function placements(userId: number, target: AssignmentTarget): Placements
         const assignment = onMachine(machine.id);
         (assignment ? result.usedIn : result.available).push({
             assignmentId: assignment?.id ?? null,
+            expiresAt: assignment?.expiresAt ?? null,
             machineId: machine.id,
             machineName: machine.name,
             projectId: null,
@@ -116,9 +162,10 @@ export function placements(userId: number, target: AssignmentTarget): Placements
     }
     for (const project of userProjects) {
         const assignment = onProject(project.id);
-        if (!assignment && onMachine(project.machineId)) continue;
+        if (!assignment && onMachine(project.machineId)?.expiresAt === null) continue;
         (assignment ? result.usedIn : result.available).push({
             assignmentId: assignment?.id ?? null,
+            expiresAt: assignment?.expiresAt ?? null,
             machineId: project.machineId,
             machineName: machineName(project.machineId),
             projectId: project.id,

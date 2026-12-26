@@ -92,11 +92,12 @@ To restore a Bun snapshot or roll back an upgrade, follow these steps.
 ## Housekeeping and activity
 
 About ten seconds after startup the service flushes last-seen data, removes expired uploads,
-sessions and sign-in flows, prunes activity and resumes pending syncs. Normal intervals are
-30 seconds for last-seen writes, five minutes for upload cleanup, one hour for sessions and server
-checks, and one day for logs. `AUDIT_LOG_RETENTION_DAYS` defaults to 90.
-`TOOL_SYNC_INTERVAL_HOURS` defaults to 24 and accepts zero to turn off periodic refresh of
-previously synced servers. A pending sync is still recovered on restart.
+temporary access, sessions and sign-in flows, prunes activity and resumes pending syncs. Normal
+intervals are 30 seconds for last-seen writes, one minute for ended temporary access, five minutes
+for upload cleanup, one hour for sessions and server checks, and one day for logs.
+`AUDIT_LOG_RETENTION_DAYS` defaults to 90. `TOOL_SYNC_INTERVAL_HOURS` defaults to 24 and accepts
+zero to turn off periodic refresh of previously synced servers. A pending sync is still recovered on
+restart.
 
 Use **Activity** to filter by method, token, project, time or failure type. Pages use a stable
 timestamp and row ID cursor. CSV and NDJSON downloads stream matching summary columns. Open an

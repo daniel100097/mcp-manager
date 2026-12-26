@@ -23,7 +23,7 @@ transaction are synchronous. Network and QuickJS work happen outside those trans
 | Machine tokens | Each token identifies one machine and can be locked to a project and an agent. The lookup uses a hash. The encrypted copy supports deliberate reveal by the owner. Revocation and rotation erase that copy. |
 | MCP servers and credentials | Transports are `streamable_http` and `local_stdio`. A remote endpoint can use no authentication, bearer, a custom header, a query parameter or OAuth 2.1. Static secrets and OAuth tokens are encrypted. |
 | Tools, local definitions and catalogs | The account owns each tool's name and switch. Each reporting machine owns its local definition. Catalogs hold remote prompt, resource and template metadata. |
-| Custom tools, credential bindings and assignments | A tool has code, an input schema, resource limits and a host allowlist. Bindings give it named credential handles. Each assignment grants a server or a custom tool to a machine or project. |
+| Custom tools, credential bindings and assignments | A tool has code, an input schema, resource limits and a host allowlist. Bindings give it named credential handles. Each assignment grants a server or a custom tool to a machine or project, for good or until an end time. |
 | Staged uploads | Metadata and a ticket hash live in SQLite. The file lives under the storage directory. Uploads move from reserved to uploaded and then consumed or expired. |
 | Activity | Each event belongs to a user. Historical names and IDs survive removal of their targets. Account deletion explicitly removes the user's events. |
 
@@ -51,6 +51,9 @@ in credentials.
 4. [Policy](../src/server/domain/policy.ts) resolves the union of applicable assignments. It excludes
    disabled and removed tools and checks local availability per machine. The gateway adds upload
    support only when an assigned tool uses it. Account management tools require separate opt-in.
+   Temporary assignments stop applying at their end time. Every policy read checks it, so access never
+   depends on the cleanup task that deletes ended assignments each minute. A project keeps its own
+   assignment while that outlasts the one on its machine.
 5. The gateway checks policy again for each call. Pausing an account or disabling a machine blocks
    execution. The web tester runs as the signed-in owner and cannot launch local commands.
 6. Requests to remote servers use [pooled clients](../src/server/upstream/client.ts). Every connection

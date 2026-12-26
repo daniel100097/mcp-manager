@@ -3,6 +3,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { ArrowRight, ChevronRight, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
+import { DurationPicker, TimeLeft } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
 import { type TestableTool, ToolTesterDrawer } from "@/components/app/tool-tester-drawer";
@@ -50,6 +51,7 @@ function EntryBadges({ entry }: { entry: Entry }) {
         <>
             {entry.isCustom && <Badge variant="secondary">Custom tool</Badge>}
             {entry.isLocal && <LocalBadge />}
+            {entry.assignment.expiresAt && <TimeLeft expiresAt={entry.assignment.expiresAt} />}
         </>
     );
 }
@@ -84,10 +86,12 @@ export function ScopePolicyPanel({
     const remove = useMutation(
         trpc.assignments.delete.mutationOptions({ ...useActionHandlers(), onSettled: () => setRemovingAssignment(null) }),
     );
+    const setTimeLimit = useMutation(trpc.assignments.setTimeLimit.mutationOptions(useActionHandlers()));
     const addError = Object.values(fieldErrors(add.error))[0];
 
     const inherited = inheritedFrom?.assignments ?? [];
-    const present = [...assignments, ...inherited];
+    // What the machine has only for a while can still be added to the project for longer.
+    const present = [...assignments, ...inherited.filter((assignment) => !assignment.expiresAt)];
     const assignedServerIds = new Set(present.map((assignment) => assignment.mcpServerId));
     const assignedCustomIds = new Set(present.map((assignment) => assignment.customToolId));
     const serverById = new Map(mcpServers.map((server) => [server.id, server]));
@@ -216,16 +220,27 @@ export function ScopePolicyPanel({
                                         )}
                                         <EntryBadges entry={entry} />
                                     </div>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="text-destructive hover:text-destructive"
-                                        onClick={() => setRemovingAssignment({ id: entry.assignment.id, label: entry.label })}
-                                    >
-                                        <Trash2 />
-                                        Remove
-                                    </Button>
+                                    <div className="flex items-center gap-1">
+                                        <DurationPicker
+                                            label={`Time limit for ${entry.label}`}
+                                            placeholder={entry.assignment.expiresAt ? "Change time" : "Set time limit"}
+                                            canLift={entry.assignment.expiresAt !== null}
+                                            disabled={setTimeLimit.isPending}
+                                            onPick={(expiresInMinutes) =>
+                                                setTimeLimit.mutate({ id: entry.assignment.id, expiresInMinutes })
+                                            }
+                                        />
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            className="text-destructive hover:text-destructive"
+                                            onClick={() => setRemovingAssignment({ id: entry.assignment.id, label: entry.label })}
+                                        >
+                                            <Trash2 />
+                                            Remove
+                                        </Button>
+                                    </div>
                                 </div>
                             ))}
                         </div>
@@ -241,17 +256,25 @@ export function ScopePolicyPanel({
                                             <span className="truncate text-sm font-medium">{item.label}</span>
                                             <span className="text-xs text-muted-foreground">{item.detail}</span>
                                         </div>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="ghost"
-                                            aria-label={`Add ${item.label}`}
-                                            disabled={add.isPending}
-                                            onClick={() => add.mutate({ ...item.target, ...scope })}
-                                        >
-                                            <Plus />
-                                            Add
-                                        </Button>
+                                        <div className="flex shrink-0 items-center gap-1">
+                                            <DurationPicker
+                                                label={`Add ${item.label} for a limited time`}
+                                                placeholder="Add for…"
+                                                disabled={add.isPending}
+                                                onPick={(expiresInMinutes) => add.mutate({ ...item.target, ...scope, expiresInMinutes })}
+                                            />
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="ghost"
+                                                aria-label={`Add ${item.label}`}
+                                                disabled={add.isPending}
+                                                onClick={() => add.mutate({ ...item.target, ...scope })}
+                                            >
+                                                <Plus />
+                                                Add
+                                            </Button>
+                                        </div>
                                     </div>
                                 ))}
                             </div>
