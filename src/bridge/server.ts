@@ -17,6 +17,9 @@ import { type LocalServerLaunch, type Outcome, type Remote, RemoteError } from "
 /** Marks a tool in the remote's list as running on a developer machine: `{ server_id, upstream_name }`. */
 const LOCAL_TOOL_META_KEY = "io.mcp-manager/local";
 
+// How often to ask the remote for changes that nothing announces, such as an owner removing a server.
+const POLL_INTERVAL_MS = 30_000;
+
 // How long a local-only call may rely on the last look at which servers the remote assigns to this machine.
 const PRIVATE_ASSIGNMENT_MAX_AGE_MS = 30_000;
 
@@ -38,9 +41,12 @@ export class Bridge {
     /** The tools the last `tools/list` found running on this machine, by name; null until then. */
     private localRoutes: Map<string, LocalRoute> | null = null;
     private readonly pendingReports = new Set<Promise<void>>();
+    /** What the remote last said this machine gets. Null for an older gateway that cannot tell. */
     private revision?: string | null;
+    /** When temporary access ends next, on this machine's clock. */
+    private accessEndsAt = Number.POSITIVE_INFINITY;
     private refresh = Promise.resolve();
-    private timer?: ReturnType<typeof setInterval>;
+    private timer?: ReturnType<typeof setTimeout>;
     private agent?: Server;
 
     constructor(private readonly remote: Remote) {}
@@ -94,36 +100,49 @@ export class Bridge {
     }
 
     watch(agent: Server): void {
+        const watching = this.agent !== undefined;
         this.agent = agent;
-        if (this.timer || this.revision === null) return;
-        this.poll();
-        this.timer = setInterval(() => this.poll(), 30_000);
+        if (!watching) this.poll();
     }
 
+    /** Looks for changes now, then again after the usual interval or as soon as temporary access ends. */
     private poll(): void {
-        if (!this.agent || this.revision === null) return;
-        this.refresh = this.refresh
-            .then(async () => {
-                if (!this.agent || this.revision === null) return;
-                const next = await this.remote.revision();
-                const previous = this.revision;
-                this.revision = next;
-                if (next === null) {
-                    clearInterval(this.timer);
-                    return;
-                }
-                if (previous !== undefined && next !== previous) {
-                    await this.local.sync(this.remote);
-                    this.toolsChanged();
-                }
-            })
-            .catch(async (error) => {
+        this.refresh = this.refresh.then(async () => {
+            if (!this.agent || this.revision === null) return;
+            clearTimeout(this.timer);
+
+            let delay = POLL_INTERVAL_MS;
+            try {
+                await this.checkForChanges();
+                delay = Math.min(delay, Math.max(0, this.accessEndsAt - Date.now()));
+            } catch (error) {
                 if (error instanceof RemoteError && error.status === 401) {
                     await this.local.sync(this.remote, []);
                     this.toolsChanged();
                 }
                 console.error(`mcp-manager-bridge: could not check for tool changes: ${describeError(error)}`);
-            });
+            }
+
+            if (this.agent && this.revision !== null) this.timer = setTimeout(() => this.poll(), delay);
+        });
+    }
+
+    private async checkForChanges(): Promise<void> {
+        const answer = await this.remote.revision();
+        const previous = this.revision;
+        if (!answer) {
+            // Only an older gateway never had an answer. One that did is restarting behind its proxy.
+            if (previous !== undefined) throw new RemoteError("the gateway is not available");
+            this.revision = null;
+            return;
+        }
+
+        this.revision = answer.revision;
+        this.accessEndsAt = answer.accessEndsInMs === null ? Number.POSITIVE_INFINITY : Date.now() + answer.accessEndsInMs;
+        if (previous !== undefined && answer.revision !== previous) {
+            await this.local.sync(this.remote);
+            this.toolsChanged();
+        }
     }
 
     private toolsChanged(): void {
@@ -181,7 +200,7 @@ export class Bridge {
     /** Stops the local servers and lets outcomes that are still being reported reach the remote. */
     async shutdown(): Promise<void> {
         this.agent = undefined;
-        clearInterval(this.timer);
+        clearTimeout(this.timer);
         const grace = new Promise((resolve) => setTimeout(resolve, PENDING_REPORTS_GRACE_MS));
         await Promise.all([this.local.stopAll(), Promise.race([Promise.all(this.pendingReports), grace])]);
         await this.remote.close().catch(() => {});
@@ -195,7 +214,9 @@ export class Bridge {
         timeoutMs: number,
         signal?: AbortSignal,
     ): Promise<CallToolResult> {
-        await this.local.syncIfOlderThan(PRIVATE_ASSIGNMENT_MAX_AGE_MS, this.remote);
+        // Once temporary access has ended, the remote has to confirm that this server is still assigned.
+        const maxAge = Date.now() < this.accessEndsAt ? PRIVATE_ASSIGNMENT_MAX_AGE_MS : 0;
+        await this.local.syncIfOlderThan(maxAge, this.remote);
 
         try {
             return await this.local.call(serverId, upstreamName, params.arguments, timeoutMs, true, signal);

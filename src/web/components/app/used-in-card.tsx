@@ -3,7 +3,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { FolderKanban, Monitor, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Link } from "react-router";
-import { ACCESS_DURATIONS, TimeLeft } from "@/components/app/access-time";
+import { ACCESS_DURATIONS, TimeLimitPicker } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
 import { OptionalSelect } from "@/components/app/optional-select";
@@ -88,8 +88,15 @@ export function UsedInCard({
                             <span className="truncate font-normal text-muted-foreground">
                                 {place.projectId ? `on ${place.machineName}` : "every project"}
                             </span>
-                            {place.expiresAt && <TimeLeft expiresAt={place.expiresAt} />}
                         </Link>
+                        {place.assignmentId !== null && (
+                            <TimeLimitPicker
+                                compact
+                                assignmentId={place.assignmentId}
+                                name={`${name} on ${placeLabel(place)}`}
+                                expiresAt={place.expiresAt}
+                            />
+                        )}
                         <button
                             type="button"
                             aria-label={`Remove ${name} from ${placeLabel(place)}`}

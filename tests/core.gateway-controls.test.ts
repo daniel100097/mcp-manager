@@ -110,16 +110,26 @@ test("when temporary access ends, calls are denied and the bridge sees a new rev
     const remote = createServer(laptop.user, { slug: "admin" });
     const local = createLocalServer(laptop.user, { slug: "shell" });
     saveListedTools(remote, [{ name: "drop_table", inputSchema: { type: "object" } }], null);
-    const headers = { "x-mcp-bridge": "1.0.2" };
+    const headers: Record<string, string> = { "x-mcp-bridge": "1.0.2" };
     const bridge = async (path: string) => (await send(laptop, `/bridge/${path}`, { headers })).json();
-    const without = (await bridge("revision")).revision;
+    const { revision: without, access_ends_in_ms: noEnd } = await bridge("revision");
+    expect(noEnd).toBeNull();
 
     const api = caller(laptop.user);
     await api.assignments.create({ mcpServerId: remote.id, machineId: laptop.machine.id, expiresInMinutes: 15 });
     await api.assignments.create({ mcpServerId: local.id, machineId: laptop.machine.id, expiresInMinutes: 15 });
     expect((await listedTools(laptop)).map((tool) => tool.name)).toEqual(["drop_table"]);
     expect((await bridge("servers")).servers).toMatchObject([{ slug: "shell" }]);
-    expect((await bridge("revision")).revision).not.toBe(without);
+    const during = await bridge("revision");
+    expect(during.revision).not.toBe(without);
+    expect(during.access_ends_in_ms).toBeWithin(14 * 60_000, 15 * 60_000 + 1);
+
+    // Only what reaches this machine and project counts, and what ends first.
+    const project = createProject(laptop.machine, { projectKey: "editor" });
+    await api.assignments.create({ mcpServerId: createServer(laptop.user).id, projectId: project.id, expiresInMinutes: 5 });
+    expect((await bridge("revision")).access_ends_in_ms).toBeGreaterThan(14 * 60_000);
+    headers["x-mcp-project"] = "editor";
+    expect((await bridge("revision")).access_ends_in_ms).toBeWithin(4 * 60_000, 5 * 60_000 + 1);
 
     setSystemTime(new Date(Date.now() + 15 * 60_000));
     try {
@@ -130,7 +140,7 @@ test("when temporary access ends, calls are denied and the bridge sees a new rev
         expect(lastActivity()).toMatchObject({ status: "denied", toolName: "drop_table" });
         expect(await listedTools(laptop)).toEqual([]);
         expect((await bridge("servers")).servers).toEqual([]);
-        expect((await bridge("revision")).revision).toBe(without);
+        expect(await bridge("revision")).toEqual({ revision: without, access_ends_in_ms: null });
     } finally {
         setSystemTime();
     }

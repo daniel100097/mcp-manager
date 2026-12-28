@@ -1,12 +1,15 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { parseOptions } from "../src/bridge/options";
 import { Remote } from "../src/bridge/remote";
-import { Bridge } from "../src/bridge/server";
-import { db, type LocalServerConfig, type McpServer, mcpServers, mcpTools } from "../src/server/db";
+import { Bridge, mcpServer } from "../src/bridge/server";
+import { db, type LocalServerConfig, type McpServer, mcpAssignments, mcpServers, mcpTools } from "../src/server/db";
 import { createStaticSecret } from "../src/server/domain/credentials";
 import { handleApiRequest } from "../src/server/http";
-import { ECHO_SERVER, eventually, textOf } from "./helpers.bridge";
+import { ECHO_SERVER, eventually, isAlive, textOf } from "./helpers.bridge";
 import { activity, assign, createLocalServer, createServer, createTool, type Device, device } from "./helpers.gateway";
 
 /**
@@ -91,7 +94,7 @@ test("the bridge uses the resolved identity, scoped hints and catalog switches f
     const bridge = new Bridge(remote);
     bridges.push(bridge);
     expect(await remote.identity()).toEqual({ machine: laptop.machine.name, agent: "locked", project: null });
-    const initial = await remote.revision();
+    const initial = (await remote.revision())!.revision;
     expect(initial).toBeString();
     const instructions = bridge.instructions(await bridge.start());
     expect(instructions).toContain("Read the handbook.");
@@ -101,7 +104,7 @@ test("the bridge uses the resolved identity, scoped hints and catalog switches f
     expect((await before.listPrompts()).prompts).toEqual([{ name: "vault__guide" }]);
     expect((await before.listResources()).resources).toEqual([]);
     db.update(mcpServers).set({ offerResources: true, offerPrompts: false }).where(eq(mcpServers.id, privateServer.id)).run();
-    expect(await remote.revision()).not.toBe(initial);
+    expect((await remote.revision())!.revision).not.toBe(initial);
     const after = await bridge.catalog(signal);
     expect((await after.listPrompts()).prompts).toEqual([]);
     expect((await after.listResources()).resources).toEqual([{ name: "Notes", uri: "notes://vault" }]);
@@ -151,4 +154,43 @@ test("bridge passes local-only tools through without telling the application", a
     // The server-level switch is still the application's: once disabled, the bridge stops offering its tools.
     db.update(mcpServers).set({ isEnabled: false }).where(eq(mcpServers.id, vault.id)).run();
     expect((await bridge.tools()).map((tool) => tool.name)).toEqual(["echo"]);
+});
+
+test("a connected agent loses local-only tools the moment their time is up, unless the time was extended", async () => {
+    const laptop = await device();
+    const scratch = mkdtempSync(join(tmpdir(), "mcpm-bridge-app-"));
+    const pidOf = (slug: string) => Number(readFileSync(join(scratch, slug), "utf8"));
+    const add = (slug: string) =>
+        assignLocalServer(laptop, slug, process.execPath, {
+            localOnly: true,
+            env: { ECHO_TOOL_NAME: slug, ECHO_PID_FILE: join(scratch, slug) },
+        });
+    const endAt = (server: McpServer, expiresAt: Date | null) =>
+        db.update(mcpAssignments).set({ expiresAt }).where(eq(mcpAssignments.mcpServerId, server.id)).run();
+    const call = async (name: string) => (await bridge.call({ name })).isError ?? false;
+
+    const ending = add("ending");
+    const extended = add("extended");
+    const bridge = await connect(laptop);
+    try {
+        expect((await bridge.tools()).map((tool) => tool.name)).toEqual(["ending", "extended"]);
+        const pids = { ending: pidOf("ending"), extended: pidOf("extended") };
+
+        const end = new Date(Date.now() + 1_000);
+        endAt(ending, end);
+        endAt(extended, end);
+        const agent = mcpServer(bridge);
+        const announced = spyOn(agent, "sendToolListChanged").mockResolvedValue();
+        expect([await call("ending"), await call("extended")]).toEqual([false, false]);
+        endAt(extended, new Date(end.getTime() + 60_000));
+
+        // Nothing else asks the gateway until its next regular check, half a minute later.
+        await Bun.sleep(end.getTime() - Date.now() + 1);
+        expect([await call("ending"), await call("extended")]).toEqual([true, false]);
+        await eventually(() => announced.mock.calls.length > 0 && !isAlive(pids.ending));
+        expect((await bridge.tools()).map((tool) => tool.name)).toEqual(["extended"]);
+        expect(pidOf("extended")).toBe(pids.extended);
+    } finally {
+        rmSync(scratch, { recursive: true, force: true });
+    }
 });

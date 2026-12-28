@@ -70,9 +70,10 @@ enabling a capability that the agent did not negotiate at startup.
 ### Discovery and review
 
 Remote discovery has four states, `pending`, `ok`, `auth_required` and `error`. New tools follow the
-server's enable-all, read-only-hint or disable-all default. Review mode holds changed definitions
-for known tools on remote, linked and supervised local servers. Each machine has a separate baseline
-for local tools, retained across failed launches. Local-only tools stay outside the gateway.
+server's enable-all, read-only-hint or disable-all default. A tool the server stops listing keeps its
+row and switch until it returns or the owner deletes it. Review mode holds changed definitions for
+known tools on remote, linked and supervised local servers. Each machine has a separate baseline for
+local tools, retained across failed launches. Local-only tools stay outside the gateway.
 The last approved schema remains visible until the owner approves the exact revision shown.
 A subsequent change invalidates stale approval. Turning off review accepts changes on the next sync.
 **Review covers metadata.**
@@ -97,7 +98,7 @@ standard error. It sends its version in `X-MCP-Bridge`, a bearer machine token a
 | `PUT /bridge/servers/{id}/tools` | Report a supervised server's current tool definitions or a startup error. |
 | `POST /bridge/tool-calls` | Ask permission for a supervised local call, creating a pending activity entry when allowed. |
 | `PATCH /bridge/tool-calls/{id}` | Report outcome, time and size for that token's pending call. Local result text stays local. |
-| `GET /bridge/revision` | Check a keyed digest of the effective tools and launches without recording a tool listing. |
+| `GET /bridge/revision` | Check a keyed digest of the effective tools and launches without recording a tool listing. `access_ends_in_ms` says how long until temporary access ends next, or is null. |
 | `GET /bridge/whoami` | Resolve the machine, agent and project for diagnostics. |
 
 A local-only server publishes its tools directly through the bridge and skips tool reporting and
@@ -107,10 +108,12 @@ permissions. The bridge removes inherited `MCP_MANAGER_*` variables before addin
 environment. Review commands before assigning them. Other inherited environment variables remain
 available to children.
 
-The bridge polls the revision every 30 seconds and after management calls. It refreshes changed
-assignments and sends `notifications/tools/list_changed` to the connected agent. It also listens for
-changes reported by local children. A 404 disables polling for older gateways. Direct HTTP clients
-use fresh request-time listings.
+The bridge polls the revision every 30 seconds, after management calls and when temporary access
+ends. It refreshes changed assignments and sends `notifications/tools/list_changed` to the connected
+agent. Once an end time has passed, a call to a local-only tool first asks the gateway whether the
+server is still assigned. The end time is relative, so the clocks of the machine and the server may
+differ. The bridge also listens for changes reported by local children. A 404 on the first check
+disables polling for older gateways. Direct HTTP clients use fresh request-time listings.
 
 ## Security and limits
 

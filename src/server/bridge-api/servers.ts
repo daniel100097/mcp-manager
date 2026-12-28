@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { credentials, db, type McpServer, mcpServers, type RawToolDefinition } from "../db";
 import { staticSecretValue } from "../domain/credentials";
-import { isAssigned, isLocalOnlyServer, isLocalServer, resolveLocalServers } from "../domain/policy";
+import { isAssigned, isLocalOnlyServer, isLocalServer, nextAccessEnd, resolveLocalServers } from "../domain/policy";
 import { truncate } from "../domain/text";
 import { env } from "../env";
 import { killSwitchReason, policyInput, resolveGatewayContext } from "../gateway/context";
@@ -62,16 +62,25 @@ export async function listLocalServers(request: Request, info: RequestInfo): Pro
     return json({ servers }, { headers: { "cache-control": "no-store" } });
 }
 
+/**
+ * `GET /bridge/revision`: a digest that changes with what this machine gets, and how long until temporary
+ * access changes it by itself. That is relative because the clocks of the machine and this server may differ.
+ */
 export async function revision(request: Request, info: RequestInfo) {
     const gateway = await resolveGatewayContext(request, info);
     if (gateway instanceof Response) return gateway;
+    // Read before the state, so that access ending in between makes the bridge ask again.
+    const accessEnd = nextAccessEnd(policyInput(gateway));
     // Launch settings may contain low-entropy secrets. A keyed digest prevents offline guesses.
     const state = killSwitchReason(gateway) ?? [
         offeredTools({ ...gateway, viaBridge: true }),
         resolveLocalServers(policyInput(gateway)).map(launchSettings),
     ];
     const revision = createHmac("sha256", env().appKey).update(JSON.stringify(state)).digest("hex");
-    return json({ revision }, { headers: { "cache-control": "no-store" } });
+    return json(
+        { revision, access_ends_in_ms: accessEnd && Math.max(0, accessEnd.getTime() - Date.now()) },
+        { headers: { "cache-control": "no-store" } },
+    );
 }
 
 export async function whoAmI(request: Request, info: RequestInfo) {

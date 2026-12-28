@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseOptions } from "../src/bridge/options";
 import { Remote } from "../src/bridge/remote";
-import { Bridge } from "../src/bridge/server";
+import { Bridge, mcpServer } from "../src/bridge/server";
 import { matchesResourceTemplate } from "../src/server/domain/mcp";
 import { ECHO_SERVER, echoLaunch, eventually, FakeRemote, isAlive, TOKEN, textOf } from "./helpers.bridge";
 
@@ -144,6 +144,30 @@ test("bridge stops a local-only server shortly after the remote takes it away, w
     } finally {
         performance.now = realNow;
     }
+});
+
+test("bridge keeps looking for changes after a gateway that could announce them was briefly unreachable", async () => {
+    remote.remoteTools.push({ name: "mcp_manager__get_setup", inputSchema: { type: "object" } });
+    remote.revision = "before";
+    remote.accessEndsInMs = 200;
+    const bridge = await connect();
+    const announced = spyOn(mcpServer(bridge), "sendToolListChanged").mockResolvedValue();
+    const checks = () => remote.requestsTo("/bridge/revision").length;
+    await eventually(() => checks() === 1);
+
+    // A proxy answers 404 while the gateway behind it restarts, like a gateway too old to have a revision.
+    remote.revision = undefined;
+    await bridge.call({ name: "mcp_manager__get_setup" });
+    await eventually(() => checks() === 2);
+    // An access end that passes meanwhile does not make the bridge ask over and over.
+    await Bun.sleep(300);
+    expect(checks()).toBe(2);
+
+    remote.revision = "after";
+    remote.accessEndsInMs = null;
+    await bridge.call({ name: "mcp_manager__get_setup" });
+    await eventually(() => announced.mock.calls.length === 1);
+    expect(checks()).toBe(3);
 });
 
 test("bridge names local-only tools like the gateway does and keeps them clear of the remote's names", async () => {

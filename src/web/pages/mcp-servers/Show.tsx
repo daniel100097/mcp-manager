@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { ExternalLink, Play, RefreshCw, Search, Settings2 } from "lucide-react";
+import { ExternalLink, Play, RefreshCw, Search, Settings2, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
@@ -249,13 +249,23 @@ function DefinitionChange({ toolId, machineId, change }: { toolId: number; machi
     );
 }
 
-function ToolRow({ tool, canTest, onTest }: { tool: Tool; canTest: boolean; onTest: (tool: TestableTool) => void }) {
+function ToolRow({
+    tool,
+    canTest,
+    onTest,
+    onDelete,
+}: {
+    tool: Tool;
+    canTest: boolean;
+    onTest: (tool: TestableTool) => void;
+    onDelete: () => void;
+}) {
     const trpc = useTRPC();
     const setEnabled = useMutation(trpc.mcpServers.setToolEnabled.mutationOptions({ ...useActionHandlers() }));
 
     return (
-        <li className={cn("flex flex-wrap items-center justify-between gap-4 px-5 py-3.5", tool.isRemovedUpstream && "opacity-55")}>
-            <div className="min-w-0 flex-1">
+        <li className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+            <div className={cn("min-w-0 flex-1", tool.isRemovedUpstream && "opacity-55")}>
                 <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm font-medium break-all">{tool.exposedName}</span>
                     {tool.exposedName !== tool.upstreamName && (
@@ -300,21 +310,40 @@ function ToolRow({ tool, canTest, onTest }: { tool: Tool; canTest: boolean; onTe
                         Test
                     </Button>
                 )}
-                <Switch
-                    checked={tool.isEnabled}
-                    onCheckedChange={(isEnabled) => setEnabled.mutate({ toolId: tool.id, isEnabled })}
-                    disabled={tool.isRemovedUpstream}
-                    aria-label={`Toggle ${tool.exposedName}`}
-                />
+                {tool.isRemovedUpstream ? (
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-destructive hover:text-destructive"
+                        aria-label={`Delete ${tool.exposedName}`}
+                        onClick={onDelete}
+                    >
+                        <Trash2 />
+                        Delete
+                    </Button>
+                ) : (
+                    <Switch
+                        checked={tool.isEnabled}
+                        onCheckedChange={(isEnabled) => setEnabled.mutate({ toolId: tool.id, isEnabled })}
+                        aria-label={`Toggle ${tool.exposedName}`}
+                    />
+                )}
             </div>
         </li>
     );
 }
 
 function ToolsCard({ server, tools, onTest }: { server: Server; tools: Tool[]; onTest: (tool: TestableTool) => void }) {
+    const trpc = useTRPC();
     const [search, setSearch] = useState("");
+    /** The removed tool to confirm deleting, or all of them. */
+    const [deleting, setDeleting] = useState<Tool | "all" | null>(null);
+    const deleteRemoved = useMutation(
+        trpc.mcpServers.deleteRemovedTools.mutationOptions({ ...useActionHandlers(), onSettled: () => setDeleting(null) }),
+    );
     const isLocal = isLocalServer(server);
     const activeCount = tools.filter((tool) => !tool.isRemovedUpstream).length;
+    const removedCount = tools.length - activeCount;
 
     const filteredTools = useMemo(() => {
         const query = search.trim().toLowerCase();
@@ -339,6 +368,14 @@ function ToolsCard({ server, tools, onTest }: { server: Server; tools: Tool[]; o
                     : server.shareMode === "with_credentials"
                       ? "Switch tools on or off for every machine and project this server is added to, or test one. Tools you switch off are not offered to other users either."
                       : "Switch tools on or off for every machine and project this server is added to, or test one."
+            }
+            action={
+                removedCount > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => setDeleting("all")}>
+                        <Trash2 />
+                        Delete {removedCount} removed
+                    </Button>
+                )
             }
             className={filteredTools.length > 0 ? "pb-0" : undefined}
         >
@@ -380,10 +417,19 @@ function ToolsCard({ server, tools, onTest }: { server: Server; tools: Tool[]; o
             ) : (
                 <ul className="divide-y border-t">
                     {filteredTools.map((tool) => (
-                        <ToolRow key={tool.id} tool={tool} canTest={!isLocal} onTest={onTest} />
+                        <ToolRow key={tool.id} tool={tool} canTest={!isLocal} onTest={onTest} onDelete={() => setDeleting(tool)} />
                     ))}
                 </ul>
             )}
+
+            <ConfirmDialog
+                open={deleting !== null}
+                title={deleting === "all" ? "Delete all removed tools?" : `Delete ${deleting?.exposedName ?? "tool"}?`}
+                description="Agents cannot use tools the server no longer lists. One that comes back after you delete it counts as new: this server's setting for new tools decides whether it is switched on, not your earlier choice."
+                pending={deleteRemoved.isPending}
+                onConfirm={() => deleteRemoved.mutate({ id: server.id, toolId: deleting === "all" ? undefined : deleting?.id })}
+                onCancel={() => setDeleting(null)}
+            />
         </SectionCard>
     );
 }

@@ -3,7 +3,7 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { ArrowRight, ChevronRight, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { DurationPicker, TimeLeft } from "@/components/app/access-time";
+import { DurationPicker, TimeLeft, TimeLimitPicker } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
 import { type TestableTool, ToolTesterDrawer } from "@/components/app/tool-tester-drawer";
@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useActionHandlers } from "@/lib/actions";
+import { formatEnd } from "@/lib/format";
 import { isLocalServer } from "@/lib/servers";
 import { fieldErrors, useTRPC } from "@/lib/trpc";
 import type { AppRouter } from "../../../server/router";
@@ -51,7 +52,6 @@ function EntryBadges({ entry }: { entry: Entry }) {
         <>
             {entry.isCustom && <Badge variant="secondary">Custom tool</Badge>}
             {entry.isLocal && <LocalBadge />}
-            {entry.assignment.expiresAt && <TimeLeft expiresAt={entry.assignment.expiresAt} />}
         </>
     );
 }
@@ -86,7 +86,6 @@ export function ScopePolicyPanel({
     const remove = useMutation(
         trpc.assignments.delete.mutationOptions({ ...useActionHandlers(), onSettled: () => setRemovingAssignment(null) }),
     );
-    const setTimeLimit = useMutation(trpc.assignments.setTimeLimit.mutationOptions(useActionHandlers()));
     const addError = Object.values(fieldErrors(add.error))[0];
 
     const inherited = inheritedFrom?.assignments ?? [];
@@ -170,6 +169,7 @@ export function ScopePolicyPanel({
                                         <span className="flex min-w-0 flex-wrap items-center gap-2">
                                             <span className="font-medium break-words group-hover:underline">{entry.label}</span>
                                             <EntryBadges entry={entry} />
+                                            {entry.assignment.expiresAt && <TimeLeft expiresAt={entry.assignment.expiresAt} />}
                                         </span>
                                         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                                     </Link>
@@ -219,16 +219,17 @@ export function ScopePolicyPanel({
                                             <span className="font-medium break-words">{entry.label}</span>
                                         )}
                                         <EntryBadges entry={entry} />
+                                        {entry.assignment.expiresAt && (
+                                            <span className="text-xs text-muted-foreground">
+                                                until {formatEnd(entry.assignment.expiresAt)}
+                                            </span>
+                                        )}
                                     </div>
                                     <div className="flex items-center gap-1">
-                                        <DurationPicker
-                                            label={`Time limit for ${entry.label}`}
-                                            placeholder={entry.assignment.expiresAt ? "Change time" : "Set time limit"}
-                                            canLift={entry.assignment.expiresAt !== null}
-                                            disabled={setTimeLimit.isPending}
-                                            onPick={(expiresInMinutes) =>
-                                                setTimeLimit.mutate({ id: entry.assignment.id, expiresInMinutes })
-                                            }
+                                        <TimeLimitPicker
+                                            assignmentId={entry.assignment.id}
+                                            name={entry.label}
+                                            expiresAt={entry.assignment.expiresAt}
                                         />
                                         <Button
                                             type="button"
@@ -259,6 +260,7 @@ export function ScopePolicyPanel({
                                         <div className="flex shrink-0 items-center gap-1">
                                             <DurationPicker
                                                 label={`Add ${item.label} for a limited time`}
+                                                heading="Add, and remove automatically after"
                                                 placeholder="Add for…"
                                                 disabled={add.isPending}
                                                 onPick={(expiresInMinutes) => add.mutate({ ...item.target, ...scope, expiresInMinutes })}

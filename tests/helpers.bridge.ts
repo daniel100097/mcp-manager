@@ -69,6 +69,7 @@ export class FakeRemote {
     require2026 = false;
     instructions?: string;
     revision?: string;
+    accessEndsInMs: number | null = null;
     catalog = false;
     catalogCalls: string[] = [];
 
@@ -136,7 +137,9 @@ export class FakeRemote {
 
         switch (route) {
             case "GET /bridge/revision":
-                return this.revision === undefined ? new Response(null, { status: 404 }) : Response.json({ revision: this.revision });
+                return this.revision === undefined
+                    ? new Response(null, { status: 404 })
+                    : Response.json({ revision: this.revision, access_ends_in_ms: this.accessEndsInMs });
             case "GET /bridge/whoami":
                 return Response.json({ machine: "Laptop", agent: "codex", project: "editor" });
             case "GET /bridge/servers":

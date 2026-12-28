@@ -1112,6 +1112,31 @@ export const mcpServersRouter = router({
         return { message: input.isEnabled ? "Tool enabled." : "Tool disabled." };
     }),
 
+    /**
+     * Deletes tools the server no longer lists: one of them, or all. Until then they are kept with their switch
+     * in case they come back, so a deleted one that does is a new tool.
+     */
+    deleteRemovedTools: protectedProcedure.input(z.object({ id: recordId, toolId: recordId.optional() })).mutation(({ ctx, input }) => {
+        const server = ownedServer(ctx.user.id, input.id);
+        const deleted = db
+            .delete(mcpTools)
+            .where(
+                and(
+                    eq(mcpTools.userId, ctx.user.id),
+                    eq(mcpTools.mcpServerId, server.id),
+                    eq(mcpTools.isRemovedUpstream, true),
+                    input.toolId === undefined ? undefined : eq(mcpTools.id, input.toolId),
+                ),
+            )
+            .returning({ name: mcpTools.exposedName })
+            .all();
+        if (deleted.length === 0) notFound("Removed tool");
+        // A tool that shared its name with a deleted one is unique again.
+        refreshToolNames(ctx.user.id);
+
+        return { message: deleted.length === 1 ? `${deleted[0]!.name} deleted.` : `${deleted.length} removed tools deleted.` };
+    }),
+
     /** Starts signing in to the server's OAuth provider. The browser goes to the returned URL. */
     startOAuth: protectedProcedure.input(z.object({ id: recordId })).mutation(async ({ ctx, input }) => {
         let server = ownedServer(ctx.user.id, input.id);

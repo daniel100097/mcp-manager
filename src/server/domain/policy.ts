@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, min, or } from "drizzle-orm";
 import {
     type CustomTool,
     customTools,
@@ -332,18 +332,34 @@ export function resolveLocalServers(input: PolicyInput): McpServer[] {
         .filter((server) => isAssigned(input, { mcpServerId: server.id }));
 }
 
-/** Whether the server or custom tool is added to the machine or the project in `input`. */
-export function isAssigned(input: PolicyInput, target: AssignmentTarget): boolean {
-    const scopeIs =
+/** Matches the assignments that give the machine or the project in `input` something right now. */
+const reaches = (input: PolicyInput) =>
+    and(
+        eq(mcpAssignments.userId, input.userId),
         input.projectId === null
             ? eq(mcpAssignments.machineId, input.machineId)
-            : or(eq(mcpAssignments.machineId, input.machineId), eq(mcpAssignments.projectId, input.projectId));
+            : or(eq(mcpAssignments.machineId, input.machineId), eq(mcpAssignments.projectId, input.projectId)),
+        isCurrentAssignment(),
+    );
 
+/** Whether the server or custom tool is added to the machine or the project in `input`. */
+export function isAssigned(input: PolicyInput, target: AssignmentTarget): boolean {
     return (
         db
             .select({ id: mcpAssignments.id })
             .from(mcpAssignments)
-            .where(and(eq(mcpAssignments.userId, input.userId), targetCondition(target), scopeIs, isCurrentAssignment()))
+            .where(and(reaches(input), targetCondition(target)))
             .get() !== undefined
+    );
+}
+
+/** When the next temporary access of the machine or the project in `input` ends. Null if none is temporary. */
+export function nextAccessEnd(input: PolicyInput): Date | null {
+    return (
+        db
+            .select({ end: min(mcpAssignments.expiresAt) })
+            .from(mcpAssignments)
+            .where(reaches(input))
+            .get()?.end ?? null
     );
 }

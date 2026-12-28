@@ -494,6 +494,28 @@ test("servers and their tools are switched on and off", async () => {
     expect((await api.mcpServers.setToolEnabled({ toolId: tool.id, isEnabled: true })).message).toBe("Tool enabled.");
 });
 
+test("tools removed upstream can be deleted, one by one or all at once, and nothing else can", async () => {
+    const user = await createUser();
+    const api = caller(user).mcpServers;
+    const server = createServer(user, { slug: "tracker" });
+    const elsewhere = createTool(createServer(user, { slug: "wiki" }), "old_page", { isRemovedUpstream: true });
+    const active = createTool(server, "search");
+    const [first] = ["search_old", "gone", "gone_too"].map((name) => createTool(server, name, { isRemovedUpstream: true }));
+    const names = async () => (await api.get({ id: server.id })).tools.map((tool) => tool.exposedName);
+
+    await expectNotFound(api.deleteRemovedTools({ id: server.id, toolId: active.id }));
+    await expectNotFound(api.deleteRemovedTools({ id: server.id, toolId: elsewhere.id }));
+
+    expect((await api.deleteRemovedTools({ id: server.id, toolId: first!.id })).message).toBe("search_old deleted.");
+    // A deleted tool may have been in the way of a shorter name.
+    expect(core.refreshToolNames).toHaveBeenCalledWith(user.id);
+    expect(await names()).toEqual(["search", "gone", "gone_too"]);
+    expect((await api.deleteRemovedTools({ id: server.id })).message).toBe("2 removed tools deleted.");
+    expect(await names()).toEqual(["search"]);
+    await expectNotFound(api.deleteRemovedTools({ id: server.id }));
+    expect(db.select().from(mcpTools).where(eq(mcpTools.id, elsewhere.id)).get()).toBeDefined();
+});
+
 test("syncing says how it went", async () => {
     const user = await createUser();
     const api = caller(user);
@@ -564,6 +586,7 @@ test("users cannot reach another user's servers or tools", async () => {
     const server = createServer(owner, { name: "Owner's", authMode: "oauth2" });
     const local = createLocalServer(owner);
     const tool = createTool(server, "echo");
+    const removed = createTool(server, "gone", { isRemovedUpstream: true });
     const other = caller(await createUser());
 
     await expectNotFound(other.mcpServers.get({ id: server.id }));
@@ -575,6 +598,8 @@ test("users cannot reach another user's servers or tools", async () => {
     await expectNotFound(other.mcpServers.setShareMode({ id: server.id, mode: "template" }));
     await expectNotFound(other.mcpServers.sync({ id: server.id }));
     await expectNotFound(other.mcpServers.setToolEnabled({ toolId: tool.id, isEnabled: false }));
+    await expectNotFound(other.mcpServers.deleteRemovedTools({ id: server.id }));
+    await expectNotFound(other.mcpServers.deleteRemovedTools({ id: createServer(await createUser()).id, toolId: removed.id }));
     await expectNotFound(other.mcpServers.startOAuth({ id: server.id }));
     await expectNotFound(other.mcpServers.link({ id: server.id }));
 

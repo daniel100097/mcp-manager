@@ -206,7 +206,8 @@ they belong to.
 The bridge strips inherited `MCP_MANAGER_*` variables before launching local servers. Other environment
 variables and the server's own explicit settings are passed through. Use `--version` to identify a binary and
 `--check --agent codex` to check a connection. The check starts assigned local servers. Updated bridges check
-for tool changes every 30 seconds and notify connected agents. Older gateways work without periodic checks.
+for tool changes every 30 seconds and when temporary access ends, and notify connected agents. Older gateways work
+without periodic checks.
 
 ### Controlling what agents see
 
@@ -215,18 +216,25 @@ resources separately for trusted servers. Reconnect agents to negotiate new capa
 hold changed definitions on remote, linked and supervised local servers. Compare the old and new metadata
 before approving. Each machine has its own local definitions. Disable a tool while investigating its behavior.
 
+Tools a server no longer lists are marked **Removed upstream** and keep their switch in case they return. Delete them
+one by one or all at once on the server's page. A deleted tool that returns counts as new.
+
 **Activity** supports paging, date ranges, method, token and failure filters, and CSV and NDJSON downloads.
 Failed remote tools can log a sanitized error excerpt. Avoid including private information in error messages.
 
 ### Temporary access
 
 Give agents a powerful server only while they need it. On a machine or project page, pick a time under **Add for…**
-in place of **Add**. The server or custom tool is removed again when the time is up. A badge counts down, and
-**Change time** restarts the limit from now or lifts it. **Remove** ends access early.
+in place of **Add**. The server or custom tool is removed again when the time is up. A badge counts down. Click it to
+restart the limit from now or lift it. **Remove** ends access early.
 
-The gateway checks the end time on every call, so calls through it and calls to supervised local tools are denied from
-that moment. A call already running is allowed to finish. The bridge stops local servers at its next check, up to
-30 seconds later. Until then, tools of a local-only server still work, because their calls never reach the gateway.
+Access ends on time in connected sessions too. The gateway denies every call from that moment, and lets one already
+running finish. The bridge stops local servers at the same time, which also ends their running calls, and tells the
+agent that the tools are gone. That includes local-only servers, whose calls never reach the gateway.
+
+This needs version 0.18.0 or later of both the server and the bridge. Older bridges notice up to 30 seconds late, and
+until then tools of a local-only server still work. The same delay applies in every version when you remove a
+local-only server by hand.
 
 If **Settings → Agent management** is on, agents can add servers themselves, including one whose time is up. Keep it off
 where the time limit has to hold.

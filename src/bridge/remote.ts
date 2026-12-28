@@ -113,11 +113,16 @@ export class Remote {
         }
     }
 
-    /** Older gateways do not serve the change indicator or resolved identity. */
-    async revision(): Promise<string | null> {
+    /** Older gateways do not serve the change indicator, or when temporary access ends. */
+    async revision(): Promise<{ revision: string; accessEndsInMs: number | null } | null> {
         try {
-            const result = await this.send("GET", "/bridge/revision", undefined, z.object({ revision: z.string() }));
-            return result.revision;
+            const result = await this.send(
+                "GET",
+                "/bridge/revision",
+                undefined,
+                z.object({ revision: z.string(), access_ends_in_ms: z.number().nonnegative().nullish() }),
+            );
+            return { revision: result.revision, accessEndsInMs: result.access_ends_in_ms ?? null };
         } catch (error) {
             if (error instanceof RemoteError && error.status === 404) return null;
             throw error;
