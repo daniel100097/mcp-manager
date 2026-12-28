@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { ExternalLink, Play, RefreshCw, Search, Settings2, Trash2 } from "lucide-react";
+import { CircleCheck, Copy, ExternalLink, Lock, type LucideIcon, Play, RefreshCw, Search, Settings2, Trash2, Users } from "lucide-react";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
@@ -8,7 +8,6 @@ import { DangerZone } from "@/components/app/danger-zone";
 import { FieldError } from "@/components/app/field";
 import { PageHeader } from "@/components/app/page-header";
 import { SectionCard } from "@/components/app/section-card";
-import { SegmentedControl } from "@/components/app/segmented-control";
 import { Notice, type Tone, ToneBadge } from "@/components/app/tone";
 import { type TestableTool, ToolTesterDrawer } from "@/components/app/tool-tester-drawer";
 import { UsedInCard } from "@/components/app/used-in-card";
@@ -17,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useActionHandlers } from "@/lib/actions";
 import { formatRelativeTime } from "@/lib/format";
 import { formatLocalCommand, isLocalOnlyServer, isLocalServer } from "@/lib/servers";
@@ -110,43 +110,74 @@ function ToolPrefixCard({ server }: { server: Server }) {
     );
 }
 
+/** How a server can be shared, and what each way gives other users. */
+function shareOptions(isLocal: boolean): { mode: ShareMode; icon: LucideIcon; label: string; text: string; disabled?: boolean }[] {
+    return [
+        { mode: "off", icon: Lock, label: "Not shared", text: "Only you see and use this server." },
+        {
+            mode: "with_credentials",
+            icon: Users,
+            label: "With my credentials",
+            text: isLocal
+                ? "Not possible for a local server, because it would run other users' calls on your machines."
+                : "Others add it as it is and call the tools you have enabled. They never see your credentials.",
+            disabled: isLocal,
+        },
+        {
+            mode: "template",
+            icon: Copy,
+            label: "As template",
+            text: `Others copy the ${isLocal ? "command, arguments and environment variable names" : "endpoint URL, authentication mode and header names"} and bring their own credentials. ${isLocal ? "Environment values" : "Header values"} stay with you.`,
+        },
+    ];
+}
+
 function ShareCard({ server, linkedUserCount }: { server: Server; linkedUserCount: number }) {
     const trpc = useTRPC();
     const setShareMode = useMutation(trpc.mcpServers.setShareMode.mutationOptions({ ...useActionHandlers() }));
-    const isLocal = isLocalServer(server);
-    const { shareMode } = server;
-
-    const description = {
-        with_credentials: `Other users add this server and call the tools you have enabled with your credentials, which they cannot view. Added by ${linkedUserCount} ${linkedUserCount === 1 ? "user" : "users"}.`,
-        template: `Other users copy its settings${isLocal ? " (command, arguments, environment variable names)" : " (endpoint URL, authentication mode, header names)"} into a server of their own and bring their own credentials. Your credentials, header values, and environment values are never shared.`,
-        off: isLocal
-            ? "Offer it as a template: others copy the settings and use their own credentials."
-            : "Share it with your credentials, so others use it as is, or as a template, so they set it up with their own credentials.",
-    }[shareMode];
 
     return (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-card px-5 py-4 shadow-sm">
-            <div className="min-w-0 flex-1 basis-64">
-                <h2 className="text-sm font-medium">Share with all users</h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
+        <SectionCard
+            title="Share with all users"
+            description="Choose what every other user of this instance gets from this server."
+            action={
+                server.shareMode === "with_credentials" && (
+                    <ToneBadge tone={linkedUserCount > 0 ? "blue" : "neutral"}>
+                        Added by {linkedUserCount} {linkedUserCount === 1 ? "user" : "users"}
+                    </ToneBadge>
+                )
+            }
+        >
+            <div className="px-5">
+                <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    spacing={3}
+                    aria-label={`How ${server.name} is shared`}
+                    value={server.shareMode}
+                    // Clicking the selected option would deselect it; one option always stays selected.
+                    onValueChange={(mode) => mode && setShareMode.mutate({ id: server.id, mode: mode as ShareMode })}
+                    className="grid w-full items-stretch md:grid-cols-3"
+                >
+                    {shareOptions(isLocalServer(server)).map(({ mode, icon: Icon, label, text, disabled }) => (
+                        <ToggleGroupItem
+                            key={mode}
+                            value={mode}
+                            disabled={disabled}
+                            className="group h-auto w-full flex-col items-start justify-start gap-1.5 p-4 text-left whitespace-normal data-[state=on]:border-primary data-[state=on]:bg-accent/50 data-[state=on]:ring-1 data-[state=on]:ring-primary"
+                        >
+                            <span className="flex w-full items-center gap-2 text-sm font-medium">
+                                <Icon className="size-4 text-muted-foreground" />
+                                {label}
+                                <CircleCheck className="ml-auto size-4 opacity-0 group-data-[state=on]:opacity-100" />
+                            </span>
+                            <span className="text-xs font-normal text-muted-foreground">{text}</span>
+                        </ToggleGroupItem>
+                    ))}
+                </ToggleGroup>
                 <FieldError message={fieldErrors(setShareMode.error).mode} />
             </div>
-            <SegmentedControl<ShareMode>
-                ariaLabel={`How ${server.name} is shared`}
-                value={shareMode}
-                onChange={(mode) => setShareMode.mutate({ id: server.id, mode })}
-                options={[
-                    { value: "off", label: "Not shared" },
-                    {
-                        value: "with_credentials",
-                        label: "With my credentials",
-                        disabled: isLocal,
-                        title: isLocal ? "Local servers can only be shared as a template" : undefined,
-                    },
-                    { value: "template", label: "As template" },
-                ]}
-            />
-        </section>
+        </SectionCard>
     );
 }
 

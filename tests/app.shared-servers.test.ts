@@ -88,6 +88,7 @@ test("only the owner manages a shared server, and others add a linked copy", asy
     expect(page.server.endpointUrl).toBe("");
     expect((await caller(bob).mcpServers.list()).servers[0]?.sharedFrom?.ownerName).toBe("Alice Example");
     expect((await caller(alice).mcpServers.get({ id: server.id })).linkedUserCount).toBe(1);
+    expect((await caller(alice).mcpServers.list()).servers).toMatchObject([{ id: server.id, linkedUserCount: 1 }]);
 
     // A linked server's connection belongs to its owner: the copy can only be switched off.
     await caller(bob).mcpServers.updateRemote({ id: added.id, endpointUrl: "https://evil.example.com/mcp", isEnabled: false });

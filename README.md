@@ -269,7 +269,8 @@ On a server's page, choose how it is shared with all users of the instance:
 | **With my credentials** | They add the server as is, and their calls use your endpoint and credentials, which they never see. Tools you switch off are off for them too. If you stop sharing, their copy stops working. Remote servers only. |
 | **As template** | They get your settings prefilled in *Add MCP server*: endpoint URL, auth mode, header names, or for local servers the command, arguments, and environment variable names. They add their own secret. Your credentials, header values, and environment values are never shared. |
 
-Offers show up under *MCP Servers → Shared with you*, with **Add to my servers** or **Use template**.
+Offers show up under *MCP Servers → Shared with you*, with **Add to my servers** or **Use template**. Your own shared
+servers are listed under *Shared by you*. Those shared with your credentials show how many users added them.
 
 ## Letting agents manage the setup
 

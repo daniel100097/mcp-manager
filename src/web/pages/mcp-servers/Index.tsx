@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { Copy, Plug, Plus, RefreshCw, Users } from "lucide-react";
+import { Copy, Plug, Plus, RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { PageHeader } from "@/components/app/page-header";
 import { SectionCard } from "@/components/app/section-card";
@@ -28,11 +29,42 @@ function syncBadgeTone(status: string): Tone {
     return "neutral";
 }
 
-function RowIcon({ icon: Icon }: { icon: typeof Plug }) {
+function RowIcon() {
     return (
         <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border bg-muted/50 text-muted-foreground">
-            <Icon className="size-3.5" />
+            <Plug className="size-3.5" />
         </span>
+    );
+}
+
+/** The user a shared server comes from. */
+function Owner({ name }: { name: string | null }) {
+    return (
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+                aria-hidden="true"
+                className="flex size-5 items-center justify-center rounded-full bg-muted text-[10px] font-medium text-foreground"
+            >
+                {name?.trim().charAt(0).toUpperCase() || "?"}
+            </span>
+            from {name ?? "another user"}
+        </span>
+    );
+}
+
+/** A titled part of a card's list. Renders nothing without rows. */
+function RowGroup({ title, note, children }: { title: string; note: string; children: ReactNode[] }) {
+    if (children.length === 0) return null;
+    return (
+        <section className="border-t">
+            <div className="flex flex-wrap items-baseline gap-x-2 border-b bg-muted/40 px-5 py-2 text-xs">
+                <h3 className="font-medium">
+                    {title} ({children.length})
+                </h3>
+                <span className="text-muted-foreground">{note}</span>
+            </div>
+            <ul className="divide-y">{children}</ul>
+        </section>
     );
 }
 
@@ -49,21 +81,14 @@ function ServerRow({ server }: { server: Server }) {
         <li className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                    <RowIcon icon={Plug} />
+                    <RowIcon />
                     <Link to={serverPage} className="font-medium hover:underline">
                         {server.name}
                     </Link>
                     <span className="font-mono text-xs text-muted-foreground">{server.slug}</span>
+                    {server.sharedFrom && <Owner name={server.sharedFrom.ownerName} />}
                     {isLocal && <ToneBadge tone="blue">{isLocalOnly ? "Local only" : "Local"}</ToneBadge>}
-                    {server.shareMode === "with_credentials" && <ToneBadge tone="blue">Shared with your credentials</ToneBadge>}
-                    {server.shareMode === "template" && <ToneBadge tone="blue">Shared as template</ToneBadge>}
-                    {server.sharedFrom && (
-                        <ToneBadge tone={server.sharedFrom.isAvailable ? "blue" : "red"}>
-                            {server.sharedFrom.isAvailable
-                                ? `Shared by ${server.sharedFrom.ownerName ?? "another user"}`
-                                : "No longer shared"}
-                        </ToneBadge>
-                    )}
+                    {server.sharedFrom && !server.sharedFrom.isAvailable && <ToneBadge tone="red">No longer shared</ToneBadge>}
                     {!isLocalOnly && <ToneBadge tone={syncBadgeTone(server.syncStatus)}>{server.syncStatus.replace("_", " ")}</ToneBadge>}
                     {server.detectedProtocolVersion && <ToneBadge>MCP {server.detectedProtocolVersion}</ToneBadge>}
                 </div>
@@ -85,6 +110,13 @@ function ServerRow({ server }: { server: Server }) {
                     )}
                     {!isLocal && !server.sharedFrom && <span>Auth: {server.authMode.replace("_", " ")}</span>}
                     {!isLocalOnly && <span>Synced {formatRelativeTime(server.lastSyncedAt)}</span>}
+                    {server.shareMode === "with_credentials" && (
+                        <span>
+                            {server.linkedUserCount === 0
+                                ? "No other user added it yet"
+                                : `Added by ${server.linkedUserCount} other ${server.linkedUserCount === 1 ? "user" : "users"}`}
+                        </span>
+                    )}
                     <Link
                         to={serverPage}
                         className={cn("hover:underline", server.usedInCount === 0 && "font-medium text-amber-700 dark:text-amber-400")}
@@ -128,14 +160,9 @@ function SharedOfferRow({ offer }: { offer: SharedOffer }) {
         <li className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
             <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                    <RowIcon icon={Users} />
+                    <RowIcon />
                     <span className="font-medium">{offer.name}</span>
-                    <ToneBadge>Shared by {offer.ownerName ?? "another user"}</ToneBadge>
-                    {offer.shareMode === "template" ? (
-                        <ToneBadge tone="amber">Template: bring your own credentials</ToneBadge>
-                    ) : (
-                        <ToneBadge tone="blue">Uses the owner's credentials</ToneBadge>
-                    )}
+                    <Owner name={offer.ownerName} />
                     {offer.isLocal && <ToneBadge tone="blue">Local</ToneBadge>}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -171,7 +198,15 @@ export function McpServersIndex() {
     useOAuthOutcomeToast();
 
     const servers = list.data?.servers ?? [];
-    const sharedServers = list.data?.sharedServers ?? [];
+    const offers = list.data?.sharedServers ?? [];
+
+    const rowsOf = (shown: Server[]) => shown.map((server) => <ServerRow key={server.id} server={server} />);
+    const offersOf = (shown: SharedOffer[]) => shown.map((offer) => <SharedOfferRow key={offer.id} offer={offer} />);
+
+    const unshared = servers.filter((server) => !server.sharedFrom && server.shareMode === "off");
+    const sharedByYou = servers.filter((server) => server.shareMode !== "off");
+    const added = servers.filter((server) => server.sharedFrom);
+    const sharedWithYouCount = added.length + offers.length;
 
     return (
         <>
@@ -190,36 +225,53 @@ export function McpServersIndex() {
 
             {list.isPending ? (
                 <Skeleton className="h-48 rounded-xl" />
+            ) : servers.length === 0 ? (
+                <SectionCard title="Your servers (0)">
+                    <div className="px-6 py-8 text-center">
+                        <p className="text-sm font-medium">No MCP servers yet</p>
+                        <p className="mt-1 text-sm text-muted-foreground">
+                            Add a remote or local MCP server, then add it to a machine or project so agents there get its tools.
+                        </p>
+                    </div>
+                </SectionCard>
             ) : (
-                <SectionCard title={`Your servers (${servers.length})`} className={servers.length > 0 ? "pb-0" : undefined}>
-                    {servers.length === 0 ? (
-                        <div className="px-6 py-8 text-center">
-                            <p className="text-sm font-medium">No MCP servers yet</p>
-                            <p className="mt-1 text-sm text-muted-foreground">
-                                Add a remote or local MCP server, then add it to a machine or project so agents there get its tools.
-                            </p>
-                        </div>
-                    ) : (
-                        <ul className="divide-y border-t">
-                            {servers.map((server) => (
-                                <ServerRow key={server.id} server={server} />
-                            ))}
-                        </ul>
-                    )}
+                unshared.length > 0 && (
+                    <SectionCard title={`Your servers (${unshared.length})`} className="pb-0">
+                        <ul className="divide-y border-t">{rowsOf(unshared)}</ul>
+                    </SectionCard>
+                )
+            )}
+
+            {sharedByYou.length > 0 && (
+                <SectionCard
+                    title={`Shared by you (${sharedByYou.length})`}
+                    description="Your servers that every other user can add. Change how on the server's page."
+                    className="gap-0 pb-0 *:data-[slot=card-header]:mb-4"
+                >
+                    <RowGroup title="With your credentials" note="Calls of other users use them, but nobody else sees them.">
+                        {rowsOf(sharedByYou.filter((server) => server.shareMode === "with_credentials"))}
+                    </RowGroup>
+                    <RowGroup title="As template" note="Others copy the settings and bring their own credentials.">
+                        {rowsOf(sharedByYou.filter((server) => server.shareMode === "template"))}
+                    </RowGroup>
                 </SectionCard>
             )}
 
-            {sharedServers.length > 0 && (
+            {sharedWithYouCount > 0 && (
                 <SectionCard
-                    title={`Shared with you (${sharedServers.length})`}
-                    description="Servers other users offer. Some come with the owner's credentials, which you never see: add them as they are. Templates you set up with your own credentials."
-                    className="pb-0"
+                    title={`Shared with you (${sharedWithYouCount})`}
+                    description="Servers of other users."
+                    className="gap-0 pb-0 *:data-[slot=card-header]:mb-4"
                 >
-                    <ul className="divide-y border-t">
-                        {sharedServers.map((offer) => (
-                            <SharedOfferRow key={offer.id} offer={offer} />
-                        ))}
-                    </ul>
+                    <RowGroup title="Added" note="Calls use the owner's credentials, which you never see.">
+                        {rowsOf(added)}
+                    </RowGroup>
+                    <RowGroup title="Ready to add" note="Works right away with the owner's credentials.">
+                        {offersOf(offers.filter((offer) => offer.shareMode === "with_credentials"))}
+                    </RowGroup>
+                    <RowGroup title="Templates" note="Settings to copy. You bring your own credentials.">
+                        {offersOf(offers.filter((offer) => offer.shareMode === "template"))}
+                    </RowGroup>
                 </SectionCard>
             )}
         </>

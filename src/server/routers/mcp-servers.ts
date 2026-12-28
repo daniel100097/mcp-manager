@@ -455,6 +455,21 @@ export const mcpServersRouter = router({
                 .map((row) => [row.mcpServerId, row.total]),
         );
 
+        const linkedUserCounts = new Map(
+            db
+                .select({ sourceId: mcpServers.linkedServerId, total: count() })
+                .from(mcpServers)
+                .where(
+                    inArray(
+                        mcpServers.linkedServerId,
+                        servers.map((server) => server.id),
+                    ),
+                )
+                .groupBy(mcpServers.linkedServerId)
+                .all()
+                .map((row) => [row.sourceId, row.total]),
+        );
+
         const sharedSources = sharedSourcesOf(servers);
         const linkedSourceIds = new Set(servers.map((server) => server.linkedServerId).filter((id) => id !== null));
 
@@ -478,6 +493,8 @@ export const mcpServersRouter = router({
                 toolCount: toolCounts.get(server.id)?.total ?? 0,
                 enabledToolCount: toolCounts.get(server.id)?.enabled ?? 0,
                 usedInCount: usedInCounts.get(server.id) ?? 0,
+                /** How many other users added this server, which its owner shares with them. */
+                linkedUserCount: linkedUserCounts.get(server.id) ?? 0,
             })),
             sharedServers: serversSharedByOthers(userId, linkedSourceIds),
         };
