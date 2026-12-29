@@ -312,13 +312,32 @@ export function connectionServer(server: McpServer, upstreamTool: string): McpSe
     return offered ? source : null;
 }
 
-/** Ids of the shared servers that `servers` link to and whose owners still offer them. */
-function offeredSharedSources(servers: McpServer[]): Set<number> {
+/** The shared servers that `servers` link to and whose owners still offer them, by id. */
+function offeredSharedSources(servers: McpServer[]): Map<number, McpServer> {
     const sourceIds = servers.map((server) => server.linkedServerId).filter((id) => id !== null);
-    if (sourceIds.length === 0) return new Set();
+    if (sourceIds.length === 0) return new Map();
 
     const sources = db.select().from(mcpServers).where(inArray(mcpServers.id, sourceIds)).all();
-    return new Set(sources.filter(isOfferedToOthers).map((source) => source.id));
+    return new Map(sources.filter(isOfferedToOthers).map((source) => [source.id, source]));
+}
+
+/** Why agents get no working tools from an MCP server or custom tool, wherever it is added. */
+export type AvailabilityProblem = "disabled" | "no_longer_shared" | "auth_required" | "sync_error";
+
+/** The known problem of each of `servers`, by id. Null for one that should work. */
+export function serverProblems(servers: McpServer[]): Map<number, AvailabilityProblem | null> {
+    const offeredSources = offeredSharedSources(servers);
+
+    const problemOf = (server: McpServer): AvailabilityProblem | null => {
+        if (!server.isEnabled) return "disabled";
+        // A local server may start on one machine and fail on another, but only the last report is stored.
+        if (isLocalServer(server)) return null;
+        const connection = server.linkedServerId === null ? server : offeredSources.get(server.linkedServerId);
+        if (!connection) return "no_longer_shared";
+        if (connection.syncStatus === "auth_required") return "auth_required";
+        return connection.syncStatus === "error" ? "sync_error" : null;
+    };
+    return new Map(servers.map((server) => [server.id, problemOf(server)]));
 }
 
 /** Local servers the bridge on this machine should run for the current project. */

@@ -18,7 +18,14 @@ import {
     type Project,
     projects,
 } from "../db";
-import { type EffectiveTool, type PolicyInput, resolveEffectiveTools, toolDescription, toolInputSchema } from "../domain/policy";
+import {
+    type EffectiveTool,
+    type PolicyInput,
+    resolveEffectiveTools,
+    serverProblems,
+    toolDescription,
+    toolInputSchema,
+} from "../domain/policy";
 import { env } from "../env";
 import { consume } from "../rate-limit";
 import { notFound } from "../trpc";
@@ -114,8 +121,11 @@ export function publicServer(server: McpServer) {
     return shown;
 }
 
+/** The user's servers as the machine and project pages list them, each with what keeps it from working. */
 export function serversByName(userId: number) {
-    return db.select().from(mcpServers).where(eq(mcpServers.userId, userId)).orderBy(asc(mcpServers.name)).all().map(publicServer);
+    const servers = db.select().from(mcpServers).where(eq(mcpServers.userId, userId)).orderBy(asc(mcpServers.name)).all();
+    const problems = serverProblems(servers);
+    return servers.map((server) => ({ ...publicServer(server), problem: problems.get(server.id) ?? null }));
 }
 
 /** The fields of the user's custom tools that the machine and project pages list. */

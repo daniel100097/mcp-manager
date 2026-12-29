@@ -11,6 +11,7 @@ import { DangerZone } from "@/components/app/danger-zone";
 import { Field } from "@/components/app/field";
 import { PageHeader } from "@/components/app/page-header";
 import { ScopePolicyPanel } from "@/components/app/scope-policy-panel";
+import { ToneBadge } from "@/components/app/tone";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -77,6 +78,7 @@ function Project({ page }: { page: ProjectPage }) {
                                 {machine.name}
                             </Link>
                         </Badge>
+                        {!machine.isEnabled && <ToneBadge tone="red">Machine disabled</ToneBadge>}
                         <Badge variant="secondary">{project.autoDiscovered ? "Auto-discovered" : "Manual"}</Badge>
                     </>
                 }

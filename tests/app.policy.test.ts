@@ -4,7 +4,7 @@ import { db, type Machine, mcpAssignments, mcpServers, type Project, type User }
 import { removeExpiredAssignments } from "../src/server/domain/assignments";
 import { authorizeToolCall, denialMessage, resolveEffectiveTools } from "../src/server/domain/policy";
 import { caller, createMachine, createProject, createUser } from "./helpers";
-import { assign, createCustomTool, createServer, createTool, expectInvalid, expectNotFound } from "./helpers.app";
+import { assign, createCustomTool, createLocalServer, createServer, createTool, expectInvalid, expectNotFound } from "./helpers.app";
 
 afterEach(() => {
     setSystemTime();
@@ -223,4 +223,67 @@ test("temporary access on a machine never cuts short what its projects have for 
     setSystemTime();
     await api.assignments.setTimeLimit({ id: onMachine.id, expiresInMinutes: null });
     expect(projectIds()).toEqual([]);
+});
+
+test("machine and project pages say why a server does not work, whether it is added yet or not", async () => {
+    const user = await createUser();
+    const machine = createMachine(user);
+    const project = createProject(machine);
+    assign(createServer(user, { slug: "working", syncStatus: "ok" }), project);
+    assign(createServer(user, { slug: "off", isEnabled: false, syncStatus: "error" }), project);
+    createServer(user, { slug: "off_unassigned", isEnabled: false });
+    createServer(user, { slug: "signed_out", syncStatus: "auth_required" });
+    createServer(user, { slug: "down", syncStatus: "error" });
+    // Its last report may come from another machine, so a failure there says nothing about this one.
+    createLocalServer(user, { slug: "local", syncStatus: "error" });
+    createLocalServer(user, { slug: "local_off", isEnabled: false });
+
+    const expected = {
+        working: null,
+        off: "disabled",
+        off_unassigned: "disabled",
+        signed_out: "auth_required",
+        down: "sync_error",
+        local: null,
+        local_off: "disabled",
+    } as const;
+    for (const page of [await caller(user).machines.get({ id: machine.id }), await caller(user).projects.get({ id: project.id })]) {
+        expect(Object.fromEntries(page.mcpServers.map((server) => [server.slug, server.problem]))).toEqual(expected);
+    }
+});
+
+test("a linked server has the problems of the shared server behind it, without its owner's error text", async () => {
+    const owner = await createUser();
+    const source = createServer(owner, { shareMode: "with_credentials", syncStatus: "ok" });
+    const user = await createUser();
+    const machine = createMachine(user);
+    const linked = createServer(user, { endpointUrl: "", linkedServerId: source.id, syncStatus: "ok" });
+    assign(linked, machine);
+
+    const pageAfter = async (changes: Partial<typeof mcpServers.$inferInsert>) => {
+        db.update(mcpServers).set(changes).where(eq(mcpServers.id, source.id)).run();
+        return caller(user).machines.get({ id: machine.id });
+    };
+    expect((await pageAfter({ syncStatus: "ok" })).mcpServers[0]?.problem).toBeNull();
+
+    const failing = await pageAfter({ syncStatus: "error", lastSyncError: "owner-only detail" });
+    expect(failing.mcpServers[0]?.problem).toBe("sync_error");
+    expect(JSON.stringify(failing)).not.toContain("owner-only detail");
+
+    expect((await pageAfter({ isEnabled: false })).mcpServers[0]?.problem).toBe("no_longer_shared");
+});
+
+test("adding something that is disabled says so", async () => {
+    const user = await createUser();
+    const machine = createMachine(user);
+    const api = caller(user);
+    const server = createServer(user, { isEnabled: false });
+    const tool = createCustomTool(user, { isEnabled: false });
+
+    expect((await api.assignments.create({ mcpServerId: server.id, machineId: machine.id })).message).toBe(
+        "MCP server assigned, but it is disabled. Agents cannot use it until you enable it.",
+    );
+    expect((await api.assignments.create({ customToolId: tool.id, machineId: machine.id, expiresInMinutes: 15 })).message).toBe(
+        "Custom tool assigned temporarily, but it is disabled. Agents cannot use it until you enable it.",
+    );
 });

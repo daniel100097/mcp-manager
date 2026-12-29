@@ -38,22 +38,25 @@ export const assignmentsRouter = router({
             const userId = ctx.user.id;
 
             let target: AssignmentTarget;
+            let isEnabled: boolean;
             if (input.mcpServerId != null && input.customToolId == null) {
                 const server = db
-                    .select({ id: mcpServers.id })
+                    .select({ id: mcpServers.id, isEnabled: mcpServers.isEnabled })
                     .from(mcpServers)
                     .where(and(eq(mcpServers.id, input.mcpServerId), eq(mcpServers.userId, userId)))
                     .get();
                 if (!server) invalid("mcpServerId", "Selected MCP server was not found.");
                 target = { mcpServerId: server.id };
+                isEnabled = server.isEnabled;
             } else if (input.customToolId != null && input.mcpServerId == null) {
                 const tool = db
-                    .select({ id: customTools.id })
+                    .select({ id: customTools.id, isEnabled: customTools.isEnabled })
                     .from(customTools)
                     .where(and(eq(customTools.id, input.customToolId), eq(customTools.userId, userId)))
                     .get();
                 if (!tool) invalid("customToolId", "Selected custom tool was not found.");
                 target = { customToolId: tool.id };
+                isEnabled = tool.isEnabled;
             } else {
                 invalid("mcpServerId", "Select either an MCP server or a custom tool to assign.");
             }
@@ -82,9 +85,10 @@ export const assignmentsRouter = router({
             const added = addAssignment(userId, target, scope, accessEnd(input.expiresInMinutes));
             if (!added.ok) invalid("mcpServerId", REFUSALS[added.refusal]);
 
+            const assigned = `${"mcpServerId" in target ? "MCP server" : "Custom tool"} assigned${added.assignment.expiresAt ? " temporarily" : ""}`;
             return {
                 id: added.assignment.id,
-                message: `${"mcpServerId" in target ? "MCP server" : "Custom tool"} assigned${added.assignment.expiresAt ? " temporarily" : ""}.`,
+                message: isEnabled ? `${assigned}.` : `${assigned}, but it is disabled. Agents cannot use it until you enable it.`,
             };
         }),
 

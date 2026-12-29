@@ -168,6 +168,8 @@ value counts as unset.
    instead. OAuth servers are connected from the server page after adding.
 3. **Add servers to the machine** (all projects there) on the machine page, or to a single **project** on the project
    page. Server names link to their pages, and a server's page lists every machine and project it is used in.
+   Both pages mark servers and custom tools that are disabled, need a sign-in or failed their last sync, also before
+   you add them. **Enable** switches a disabled one back on for every machine and project.
 4. **Connect an agent**: click *Connect agent* on the machine or project page for ready-made snippets.
 
 ### Connecting agents

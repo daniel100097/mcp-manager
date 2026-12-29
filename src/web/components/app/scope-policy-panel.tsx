@@ -1,11 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
-import { ArrowRight, ChevronRight, Play, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, ChevronRight, Play, Plus, Power, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { DurationPicker, TimeLeft, TimeLimitPicker } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
+import { type Tone, ToneBadge } from "@/components/app/tone";
 import { type TestableTool, ToolTesterDrawer } from "@/components/app/tool-tester-drawer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,12 +22,24 @@ type Assignment = ProjectPage["assignments"][number];
 type McpServer = ProjectPage["mcpServers"][number];
 type CustomToolSummary = ProjectPage["customTools"][number];
 type EffectiveTool = ProjectPage["effectiveTools"][number];
+type Problem = NonNullable<McpServer["problem"]>;
+
+/** What keeps something from working for agents, though it is added. */
+const PROBLEMS: Record<Problem, { label: string; tone: Tone; detail: string }> = {
+    disabled: { label: "Disabled", tone: "red", detail: "Switched off for every machine and project. Agents cannot use it." },
+    no_longer_shared: { label: "No longer shared", tone: "red", detail: "Its owner stopped sharing or disabled it. Agents cannot use it." },
+    auth_required: { label: "Auth required", tone: "amber", detail: "Its sign-in or credential was refused, so calls are likely to fail." },
+    sync_error: { label: "Sync error", tone: "red", detail: "Its last sync failed, so calls are likely to fail too." },
+};
+
+const customToolProblem = (tool: CustomToolSummary | undefined): Problem | null => (tool && !tool.isEnabled ? "disabled" : null);
 
 /** Something that can be added to a machine or project: an MCP server or a custom tool. */
 interface Addable {
     key: string;
     label: string;
     detail: string;
+    problem: Problem | null;
     target: { mcpServerId: number } | { customToolId: number };
 }
 
@@ -37,6 +50,7 @@ interface Entry {
     href: string | null;
     isCustom: boolean;
     isLocal: boolean;
+    problem: Problem | null;
 }
 
 function LocalBadge() {
@@ -47,12 +61,48 @@ function LocalBadge() {
     );
 }
 
+function ProblemBadge({ problem }: { problem: Problem | null }) {
+    return problem && <ToneBadge tone={PROBLEMS[problem].tone}>{PROBLEMS[problem].label}</ToneBadge>;
+}
+
 function EntryBadges({ entry }: { entry: Entry }) {
     return (
         <>
             {entry.isCustom && <Badge variant="secondary">Custom tool</Badge>}
             {entry.isLocal && <LocalBadge />}
+            <ProblemBadge problem={entry.problem} />
         </>
+    );
+}
+
+function ProblemDetail({ problem }: { problem: Problem | null }) {
+    return problem && <span className="w-full text-xs text-muted-foreground">{PROBLEMS[problem].detail}</span>;
+}
+
+/** Switches a disabled server or custom tool back on, everywhere it is added. */
+function EnableButton({ entry }: { entry: Entry }) {
+    const trpc = useTRPC();
+    const handlers = useActionHandlers();
+    const enableServer = useMutation(trpc.mcpServers.setEnabled.mutationOptions({ ...handlers }));
+    const enableCustomTool = useMutation(trpc.customTools.update.mutationOptions({ ...handlers }));
+    if (entry.problem !== "disabled") return null;
+
+    const { mcpServerId, customToolId } = entry.assignment;
+    return (
+        <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={`Enable ${entry.label}`}
+            disabled={enableServer.isPending || enableCustomTool.isPending}
+            onClick={() => {
+                if (mcpServerId) enableServer.mutate({ id: mcpServerId, isEnabled: true });
+                else if (customToolId) enableCustomTool.mutate({ id: customToolId, isEnabled: true });
+            }}
+        >
+            <Power />
+            Enable
+        </Button>
     );
 }
 
@@ -98,12 +148,14 @@ export function ScopePolicyPanel({
 
     const entryOf = (assignment: Assignment): Entry => {
         if (assignment.customToolId) {
+            const tool = customToolById.get(assignment.customToolId);
             return {
                 assignment,
-                label: customToolById.get(assignment.customToolId)?.name ?? `Custom tool #${assignment.customToolId}`,
+                label: tool?.name ?? `Custom tool #${assignment.customToolId}`,
                 href: `/custom-tools/${assignment.customToolId}`,
                 isCustom: true,
                 isLocal: false,
+                problem: customToolProblem(tool),
             };
         }
         const server = assignment.mcpServerId ? serverById.get(assignment.mcpServerId) : undefined;
@@ -113,6 +165,7 @@ export function ScopePolicyPanel({
             href: assignment.mcpServerId ? `/mcp-servers/${assignment.mcpServerId}` : null,
             isCustom: false,
             isLocal: server ? isLocalServer(server) : false,
+            problem: server?.problem ?? null,
         };
     };
 
@@ -123,6 +176,7 @@ export function ScopePolicyPanel({
                 key: `server:${server.id}`,
                 label: server.name,
                 detail: isLocalServer(server) ? "Local MCP server" : "MCP server",
+                problem: server.problem,
                 target: { mcpServerId: server.id },
             })),
         ...customTools
@@ -131,6 +185,7 @@ export function ScopePolicyPanel({
                 key: `custom:${tool.id}`,
                 label: tool.name,
                 detail: "Custom tool",
+                problem: customToolProblem(tool),
                 target: { customToolId: tool.id },
             })),
     ];
@@ -161,18 +216,23 @@ export function ScopePolicyPanel({
                         ) : (
                             <div className="divide-y rounded-lg border">
                                 {inherited.map(entryOf).map((entry) => (
-                                    <Link
-                                        key={entry.assignment.id}
-                                        to={entry.href ?? `/machines/${inheritedFrom.machine.id}`}
-                                        className="group flex items-center justify-between gap-2 px-4 py-2.5 text-sm hover:bg-accent/50"
-                                    >
-                                        <span className="flex min-w-0 flex-wrap items-center gap-2">
-                                            <span className="font-medium break-words group-hover:underline">{entry.label}</span>
-                                            <EntryBadges entry={entry} />
-                                            {entry.assignment.expiresAt && <TimeLeft expiresAt={entry.assignment.expiresAt} />}
-                                        </span>
-                                        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                                    </Link>
+                                    <div key={entry.assignment.id} className="group flex items-center hover:bg-accent/50 [&>button]:mr-3">
+                                        <Link
+                                            to={entry.href ?? `/machines/${inheritedFrom.machine.id}`}
+                                            className="flex min-w-0 flex-1 items-center justify-between gap-2 px-4 py-2.5 text-sm"
+                                        >
+                                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                                <span className="font-medium break-words group-hover:underline">{entry.label}</span>
+                                                <EntryBadges entry={entry} />
+                                                {entry.assignment.expiresAt && <TimeLeft expiresAt={entry.assignment.expiresAt} />}
+                                                <ProblemDetail problem={entry.problem} />
+                                            </span>
+                                            {entry.problem !== "disabled" && (
+                                                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                                            )}
+                                        </Link>
+                                        <EnableButton entry={entry} />
+                                    </div>
                                 ))}
                             </div>
                         )}
@@ -210,7 +270,7 @@ export function ScopePolicyPanel({
                         <div className="divide-y rounded-lg border">
                             {assignments.map(entryOf).map((entry) => (
                                 <div key={entry.assignment.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                                    <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+                                    <div className="flex min-w-0 flex-1 basis-60 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                                         {entry.href ? (
                                             <Link to={entry.href} className="font-medium break-words hover:underline">
                                                 {entry.label}
@@ -224,8 +284,10 @@ export function ScopePolicyPanel({
                                                 until {formatEnd(entry.assignment.expiresAt)}
                                             </span>
                                         )}
+                                        <ProblemDetail problem={entry.problem} />
                                     </div>
-                                    <div className="flex items-center gap-1">
+                                    <div className="flex flex-wrap items-center gap-1">
+                                        <EnableButton entry={entry} />
                                         <TimeLimitPicker
                                             assignmentId={entry.assignment.id}
                                             name={entry.label}
@@ -256,6 +318,7 @@ export function ScopePolicyPanel({
                                         <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                                             <span className="truncate text-sm font-medium">{item.label}</span>
                                             <span className="text-xs text-muted-foreground">{item.detail}</span>
+                                            <ProblemBadge problem={item.problem} />
                                         </div>
                                         <div className="flex shrink-0 items-center gap-1">
                                             <DurationPicker
