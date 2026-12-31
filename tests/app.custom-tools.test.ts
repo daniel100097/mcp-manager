@@ -146,7 +146,7 @@ test("custom tools are created with their code and schema exactly as written", a
     expect(page.tool).toMatchObject({ slug: "yt_helper", code: CODE, uploadFields: ["file"] });
     expect(page.bindings).toMatchObject([{ alias: "YOUTRACK_TOKEN", credentialId: scoped.id }]);
     expect(page.credentials.map((credential) => credential.name)).toEqual(["Unscoped Token", "YouTrack Token"]);
-    expect(page.placements).toEqual({ usedIn: [], available: [] });
+    expect(page.placements).toEqual({ usedIn: [], inherited: [], available: [] });
     expect(JSON.stringify(page)).not.toContain("secret-test-value");
     expect((await api.customTools.createForm()).credentials).toEqual(page.credentials);
 });

@@ -615,11 +615,18 @@ function ServerDetails({ page, deleting, onDelete }: { page: ServerPage; deletin
                 </Stat>
             </div>
 
+            <UsedInCard
+                placements={placements}
+                what="server"
+                name={server.name}
+                isEnabled={server.isEnabled}
+                target={{ mcpServerId: server.id }}
+            />
+
             {/* The server stores the prefix normalized, so the field starts over from what was saved. */}
             <ToolPrefixCard key={server.toolPrefix} server={server} />
 
             <AgentSettings server={server} />
-            <UsedInCard placements={placements} what="server" name={server.name} target={{ mcpServerId: server.id }} />
 
             {!isLinked && <ShareCard server={server} linkedUserCount={linkedUserCount} />}
 

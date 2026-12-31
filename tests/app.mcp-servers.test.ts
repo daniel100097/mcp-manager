@@ -234,13 +234,22 @@ test("the list counts tools and places, and a server's page shows its tools and 
     createTool(tracker, "delete_issue", { isEnabled: false });
     createTool(tracker, "gone", { isRemovedUpstream: true });
     assign(tracker, machine);
-    assign(tracker, createProject(createMachine(user)));
+    const otherMachine = createMachine(user);
+    const project = createProject(otherMachine);
+    assign(tracker, project);
     createServer(user, { name: "Unused", slug: "unused" });
 
     const { servers } = await caller(user).mcpServers.list();
-    expect(servers.map((server) => [server.slug, server.toolCount, server.enabledToolCount, server.usedInCount])).toEqual([
-        ["unused", 0, 0, 0],
-        ["tracker", 2, 1, 2],
+    expect(servers.map((server) => [server.slug, server.toolCount, server.enabledToolCount])).toEqual([
+        ["unused", 0, 0],
+        ["tracker", 2, 1],
+    ]);
+    expect(servers.map((server) => server.usedIn.map((place) => [place.machineName, place.projectName]))).toEqual([
+        [],
+        [
+            [machine.name, null],
+            [otherMachine.name, project.name],
+        ],
     ]);
     expect(servers[1]?.sharedFrom).toBeNull();
 

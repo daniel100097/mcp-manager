@@ -81,6 +81,7 @@ test("a project page shows what it gets from its machine", async () => {
 
     const serverPage = await caller(user).mcpServers.get({ id: server.id });
     expect(serverPage.placements.usedIn.map((place) => place.machineId)).toEqual([machine.id]);
+    expect(serverPage.placements.inherited).toMatchObject([{ projectId: project.id, assignmentId: null, machineIsEnabled: true }]);
     // The project already has it through its machine, so it is not offered a second time.
     expect(serverPage.placements.available).toEqual([]);
 });

@@ -143,9 +143,9 @@ test("temporary access ends on time, without waiting for cleanup, and can be giv
     expect(toolNames(user, machine)).toEqual([permanent.exposedName]);
     expect(call()).toEqual({ ok: false, denial: { reason: "not_assigned", slug: "yt" } });
     expect((await api.machines.get({ id: machine.id })).assignments.map((listed) => listed.customToolId)).toEqual([permanent.id]);
-    expect((await api.mcpServers.list()).servers[0]!.usedInCount).toBe(0);
+    expect((await api.mcpServers.list()).servers[0]!.usedIn).toEqual([]);
     const { placements } = await api.mcpServers.get({ id: server.id });
-    expect(placements).toMatchObject({ usedIn: [], available: [{ machineId: machine.id }] });
+    expect(placements).toMatchObject({ usedIn: [], inherited: [], available: [{ machineId: machine.id }] });
     // Too late to extend it: that would bring back access that has ended.
     await expectNotFound(api.assignments.setTimeLimit({ id: added.id, expiresInMinutes: 60 }));
 
@@ -207,9 +207,13 @@ test("temporary access on a machine never cuts short what its projects have for 
     expect(
         await expectInvalid(api.assignments.create({ mcpServerId: server.id, projectId: later.id, expiresInMinutes: 30 }), "mcpServerId"),
     ).toBe("The project's machine already has this, so the project has it too.");
-    expect((await api.mcpServers.get({ id: server.id })).placements.available.map((place) => place.projectId)).toEqual([
-        brief.id,
-        later.id,
+    const { placements } = await api.mcpServers.get({ id: server.id });
+    expect(placements.available.map((place) => place.projectId)).toEqual([brief.id, later.id]);
+    const { expiresAt } = placements.usedIn[0]!;
+    expect(expiresAt).toBeInstanceOf(Date);
+    expect(placements.inherited).toMatchObject([
+        { projectId: brief.id, expiresAt },
+        { projectId: later.id, expiresAt },
     ]);
     await api.assignments.create({ mcpServerId: server.id, projectId: later.id, expiresInMinutes: 120 });
 

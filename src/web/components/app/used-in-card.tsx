@@ -3,11 +3,12 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { FolderKanban, Monitor, X } from "lucide-react";
 import { useId, useState } from "react";
 import { Link } from "react-router";
-import { ACCESS_DURATIONS, TimeLimitPicker } from "@/components/app/access-time";
+import { ACCESS_DURATIONS, TimeLeft, TimeLimitPicker } from "@/components/app/access-time";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import { FieldError } from "@/components/app/field";
 import { OptionalSelect } from "@/components/app/optional-select";
 import { SectionCard } from "@/components/app/section-card";
+import { ToneBadge } from "@/components/app/tone";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useActionHandlers } from "@/lib/actions";
@@ -20,20 +21,48 @@ type Place = Placements["usedIn"][number];
 const placeKey = (place: Place) => (place.projectId ? `project:${place.projectId}` : `machine:${place.machineId}`);
 const placeLabel = (place: Place) => (place.projectId ? `${place.projectName} on ${place.machineName}` : place.machineName);
 
+/** Links to the machine or project a server or custom tool is available on, and from a project to its machine. */
+export function PlaceLinks({ place }: { place: Place }) {
+    const machinePage = `/machines/${place.machineId}`;
+    const Icon = place.projectId ? FolderKanban : Monitor;
+
+    return (
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+            <Link
+                to={place.projectId ? `/projects/${place.projectId}` : machinePage}
+                className="inline-flex min-w-0 items-center gap-1.5 py-1 font-medium hover:underline"
+            >
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{place.projectId ? place.projectName : place.machineName}</span>
+            </Link>
+            {place.projectId ? (
+                <Link to={machinePage} className="truncate py-1 text-muted-foreground hover:underline">
+                    on {place.machineName}
+                </Link>
+            ) : (
+                <span className="truncate text-muted-foreground">every project</span>
+            )}
+            {!place.machineIsEnabled && <ToneBadge tone="red">Machine disabled</ToneBadge>}
+        </span>
+    );
+}
+
 /**
- * Lists the machines and projects a server or custom tool is added to, each linking to its page, and adds
- * it to or removes it from one.
+ * Lists the machines and projects where agents get a server or custom tool, each linking to its page, and
+ * adds it to or removes it from one.
  */
 export function UsedInCard({
     placements,
     what,
     name,
+    isEnabled,
     target,
 }: {
     placements: Placements;
     /** What is placed, for the copy: "server" or "custom tool". */
     what: string;
     name: string;
+    isEnabled: boolean;
     target: { mcpServerId: number } | { customToolId: number };
 }) {
     const trpc = useTRPC();
@@ -41,7 +70,7 @@ export function UsedInCard({
     /** Minutes the next place gets it for. Empty for no time limit. */
     const [duration, setDuration] = useState("");
     const durationId = useId();
-    const { usedIn, available } = placements;
+    const { usedIn, inherited, available } = placements;
 
     const add = useMutation(trpc.assignments.create.mutationOptions({ ...useActionHandlers() }));
     const remove = useMutation(trpc.assignments.delete.mutationOptions({ ...useActionHandlers(), onSettled: () => setRemoving(null) }));
@@ -62,33 +91,22 @@ export function UsedInCard({
 
     return (
         <SectionCard
-            title={`Used in (${usedIn.length})`}
+            title="Where it is available"
             description={
                 usedIn.length === 0
                     ? `Agents only get this ${what} on the machines and projects you add it to.`
-                    : `Agents get this ${what} on these machines, in every project, and in these projects.`
+                    : isEnabled
+                      ? `Agents get this ${what} on these machines, in every project, and in these projects.`
+                      : `This ${what} is disabled. Once you enable it, agents get it here.`
             }
         >
             <div className="flex flex-wrap items-center gap-2 px-5">
                 {usedIn.map((place) => (
                     <span
                         key={placeKey(place)}
-                        className="inline-flex max-w-full items-center rounded-lg border bg-muted/50 text-xs font-medium"
+                        className="inline-flex max-w-full items-center rounded-lg border bg-muted/50 pl-2.5 text-xs"
                     >
-                        <Link
-                            to={place.projectId ? `/projects/${place.projectId}` : `/machines/${place.machineId}`}
-                            className="inline-flex min-w-0 items-center gap-1.5 rounded-l-lg py-1.5 pr-1.5 pl-2.5 hover:bg-accent"
-                        >
-                            {place.projectId ? (
-                                <FolderKanban className="size-3.5 shrink-0 text-muted-foreground" />
-                            ) : (
-                                <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                            )}
-                            <span className="truncate">{place.projectId ? place.projectName : place.machineName}</span>
-                            <span className="truncate font-normal text-muted-foreground">
-                                {place.projectId ? `on ${place.machineName}` : "every project"}
-                            </span>
-                        </Link>
+                        <PlaceLinks place={place} />
                         {place.assignmentId !== null && (
                             <TimeLimitPicker
                                 compact
@@ -165,6 +183,17 @@ export function UsedInCard({
             {addError && (
                 <div className="px-5">
                     <FieldError message={addError} />
+                </div>
+            )}
+            {inherited.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 text-xs">
+                    <span className="text-muted-foreground">Projects that get it from their machine:</span>
+                    {inherited.map((place) => (
+                        <span key={placeKey(place)} className="inline-flex max-w-full items-center gap-1.5">
+                            <PlaceLinks place={place} />
+                            {place.expiresAt && <TimeLeft expiresAt={place.expiresAt} />}
+                        </span>
+                    ))}
                 </div>
             )}
 

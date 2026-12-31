@@ -3,9 +3,11 @@ import type { inferRouterOutputs } from "@trpc/server";
 import { Copy, Plug, Plus, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { TimeLeft } from "@/components/app/access-time";
 import { PageHeader } from "@/components/app/page-header";
 import { SectionCard } from "@/components/app/section-card";
 import { type Tone, ToneBadge } from "@/components/app/tone";
+import { PlaceLinks } from "@/components/app/used-in-card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
@@ -117,14 +119,22 @@ function ServerRow({ server }: { server: Server }) {
                                 : `Added by ${server.linkedUserCount} other ${server.linkedUserCount === 1 ? "user" : "users"}`}
                         </span>
                     )}
-                    <Link
-                        to={serverPage}
-                        className={cn("hover:underline", server.usedInCount === 0 && "font-medium text-amber-700 dark:text-amber-400")}
-                    >
-                        {server.usedInCount > 0
-                            ? `Used in ${server.usedInCount} ${server.usedInCount === 1 ? "place" : "places"}`
-                            : "Not added to any machine or project yet"}
-                    </Link>
+                </div>
+
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 text-xs">
+                    {server.usedIn.length === 0 ? (
+                        <Link to={serverPage} className="py-1 font-medium text-amber-700 hover:underline dark:text-amber-400">
+                            Not added to any machine or project yet
+                        </Link>
+                    ) : (
+                        <span className="text-muted-foreground">{server.isEnabled ? "Available on" : "Added to"}</span>
+                    )}
+                    {server.usedIn.map((place) => (
+                        <span key={place.assignmentId} className="inline-flex max-w-full items-center gap-1.5">
+                            <PlaceLinks place={place} />
+                            {place.expiresAt && <TimeLeft expiresAt={place.expiresAt} />}
+                        </span>
+                    ))}
                 </div>
 
                 {server.lastSyncError && <p className="mt-1.5 text-xs break-words text-destructive">{server.lastSyncError}</p>}

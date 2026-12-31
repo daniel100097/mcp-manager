@@ -116,21 +116,24 @@ export function setAssignmentEnd(assignment: McpAssignment, expiresAt: Date | nu
     });
 }
 
-/** A machine, or a project on a machine, that an MCP server or custom tool is or can be added to. */
+/** A machine, or a project on a machine, that has or can get an MCP server or custom tool. */
 export interface Place {
-    /** The assignment that adds it there. Null for a place it can still be added to. */
+    /** The assignment that adds it to this very place. */
     assignmentId: number | null;
     /** When temporary access there ends. */
     expiresAt: Date | null;
     machineId: number;
     machineName: string;
+    machineIsEnabled: boolean;
     projectId: number | null;
     projectName: string | null;
 }
 
-/** Where an MCP server or custom tool is added, and where it can still be added, machines first. */
+/** Where agents get an MCP server or custom tool, and where it can still be added, machines first. */
 export interface Placements {
     usedIn: Place[];
+    /** Projects that only have it because their machine does. */
+    inherited: Place[];
     /** Leaves out projects whose machine has it for good, because they have it already. */
     available: Place[];
 }
@@ -146,9 +149,9 @@ export function placements(userId: number, target: AssignmentTarget): Placements
 
     const onMachine = (machineId: number) => assignments.find((assignment) => assignment.machineId === machineId);
     const onProject = (projectId: number) => assignments.find((assignment) => assignment.projectId === projectId);
-    const machineName = (machineId: number) => userMachines.find((machine) => machine.id === machineId)?.name ?? "";
+    const machineById = new Map(userMachines.map((machine) => [machine.id, machine]));
 
-    const result: Placements = { usedIn: [], available: [] };
+    const result: Placements = { usedIn: [], inherited: [], available: [] };
     for (const machine of userMachines) {
         const assignment = onMachine(machine.id);
         (assignment ? result.usedIn : result.available).push({
@@ -156,21 +159,30 @@ export function placements(userId: number, target: AssignmentTarget): Placements
             expiresAt: assignment?.expiresAt ?? null,
             machineId: machine.id,
             machineName: machine.name,
+            machineIsEnabled: machine.isEnabled,
             projectId: null,
             projectName: null,
         });
     }
     for (const project of userProjects) {
         const assignment = onProject(project.id);
-        if (!assignment && onMachine(project.machineId)?.expiresAt === null) continue;
-        (assignment ? result.usedIn : result.available).push({
+        const machine = machineById.get(project.machineId)!;
+        const place: Place = {
             assignmentId: assignment?.id ?? null,
             expiresAt: assignment?.expiresAt ?? null,
-            machineId: project.machineId,
-            machineName: machineName(project.machineId),
+            machineId: machine.id,
+            machineName: machine.name,
+            machineIsEnabled: machine.isEnabled,
             projectId: project.id,
             projectName: project.name,
-        });
+        };
+        if (assignment) {
+            result.usedIn.push(place);
+            continue;
+        }
+        const machineAssignment = onMachine(machine.id);
+        if (machineAssignment) result.inherited.push({ ...place, expiresAt: machineAssignment.expiresAt });
+        if (machineAssignment?.expiresAt !== null) result.available.push(place);
     }
     return result;
 }

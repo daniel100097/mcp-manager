@@ -167,7 +167,8 @@ value counts as unset.
    into the form. It is stored as an encrypted credential with the server, and you can pick a stored credential
    instead. OAuth servers are connected from the server page after adding.
 3. **Add servers to the machine** (all projects there) on the machine page, or to a single **project** on the project
-   page. Server names link to their pages, and a server's page lists every machine and project it is used in.
+   page. Server names link to their pages. The *MCP Servers* list and each server's page link back to every machine
+   and project the server is available on. The page includes projects that get it from their machine.
    Both pages mark servers and custom tools that are disabled, need a sign-in or failed their last sync, also before
    you add them. **Enable** switches a disabled one back on for every machine and project.
 4. **Connect an agent**: click *Connect agent* on the machine or project page for ready-made snippets.

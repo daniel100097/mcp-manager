@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { TRPCError } from "@trpc/server";
-import { and, asc, count, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, ne } from "drizzle-orm";
 import { z } from "zod";
 import { encrypt } from "../crypto";
 import {
@@ -14,14 +14,13 @@ import {
     localToolDefinitions,
     type McpServer,
     machines,
-    mcpAssignments,
     mcpCatalogs,
     mcpServers,
     mcpTools,
     type OAuthServerConfig,
     users,
 } from "../db";
-import { isCurrentAssignment, placements } from "../domain/assignments";
+import { placements } from "../domain/assignments";
 import { createStaticSecret, sealPayload } from "../domain/credentials";
 import {
     isLinkedServer,
@@ -422,7 +421,7 @@ function localLaunchConfig(userId: number, input: LocalLaunchInput): { localConf
 const DUPLICATE_SLUG = "You already have an MCP server with that slug.";
 
 export const mcpServersRouter = router({
-    /** The user's servers with their tool counts, and the servers other users offer. */
+    /** The user's servers with their tool counts and where they are added, and the servers other users offer. */
     list: protectedProcedure.query(({ ctx }) => {
         const userId = ctx.user.id;
         const servers = db
@@ -444,16 +443,6 @@ export const mcpServersRouter = router({
             if (tool.isEnabled) counts.enabled += 1;
             toolCounts.set(tool.mcpServerId, counts);
         }
-
-        const usedInCounts = new Map(
-            db
-                .select({ mcpServerId: mcpAssignments.mcpServerId, total: count() })
-                .from(mcpAssignments)
-                .where(and(eq(mcpAssignments.userId, userId), isNotNull(mcpAssignments.mcpServerId), isCurrentAssignment()))
-                .groupBy(mcpAssignments.mcpServerId)
-                .all()
-                .map((row) => [row.mcpServerId, row.total]),
-        );
 
         const linkedUserCounts = new Map(
             db
@@ -492,7 +481,7 @@ export const mcpServersRouter = router({
                 lastSyncError: server.lastSyncError,
                 toolCount: toolCounts.get(server.id)?.total ?? 0,
                 enabledToolCount: toolCounts.get(server.id)?.enabled ?? 0,
-                usedInCount: usedInCounts.get(server.id) ?? 0,
+                usedIn: placements(userId, { mcpServerId: server.id }).usedIn,
                 /** How many other users added this server, which its owner shares with them. */
                 linkedUserCount: linkedUserCounts.get(server.id) ?? 0,
             })),

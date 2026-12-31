@@ -648,7 +648,13 @@ function ToolEditor({ tool, bindings, credentials, placements, onDelete, deletin
             </form>
 
             {isEdit && placements && (
-                <UsedInCard placements={placements} what="custom tool" name={tool.name} target={{ customToolId: tool.id }} />
+                <UsedInCard
+                    placements={placements}
+                    what="custom tool"
+                    name={tool.name}
+                    isEnabled={tool.isEnabled}
+                    target={{ customToolId: tool.id }}
+                />
             )}
 
             {isEdit && (
